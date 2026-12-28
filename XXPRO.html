@@ -1,0 +1,76 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>XX PRO · 骑行台测试</title>
+<style>body{background:#101921;color:#eff6ff;font:16px/1.6 system-ui;max-width:850px;margin:6vh auto;padding:15px}section,article{background:#1b2a37;padding:18px;border-radius:16px;margin:12px 0}main{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}b{display:block;font-size:clamp(22px,5vw,44px);color:#79f3cd}button,input{font:inherit;padding:8px;border:none;border-radius:7px;margin:4px;background:#354a5c;color:white}button{cursor:pointer}button:first-child{background:#79f3cd;color:#122228}pre{white-space:pre-wrap;overflow-wrap:anywhere;height:200px;overflow:auto;color:#bfcede}small{color:#a8bfd1}</style>
+<small>XX PRO　 /　BLE LAB　 01</small><h1>骑行台分流测试</h1>
+<div id="status">离线 · 未启动</div>
+<main><article>功率 W<b id="p">—</b></article><article>踏频 rpm<b id="c">—</b></article><article>速度 km/h<b id="s">—</b></article></main>
+<section><strong>离线模拟</strong>　<small>仅在页面内运行，不向 App 或设备发送数据</small>
+<p><button id="start">开始模拟</button>目标 <input id="w" type="number" min="0" max="500" value="180" style="width:70px"> W
+<button id="mw">MyWhoosh 调功</button><button id="zq">智骑尝试调功</button></p>
+<div id="counts">两个模拟接收端等待数据</div></section>
+<section><strong>实机采样 · FTMS</strong><p>用支持 Web Bluetooth 的 Chrome 或 Edge 打开。先断开手机 App，选择骑行台。只订阅运动数据，不发送阻力指令。切换模式会清空上一轮日志，请先导出。</p>
+<div><button id="connect">连接骑行台</button><button id="stop">停止 / 断开</button><button id="save">导出 JSON</button></div>
+<pre id="log"></pre><small>保留最近 5000 条记录。仅能访问授权的标准服务，私有协议需另行确认。</small></section>
+<script>
+function decode(bytes){
+ const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+ let i=0
+ function read(n,signed=false){if(i+n>v.byteLength)throw Error('数据包截断');let a=0;for(let j=0;j<n;j++)a+=v.getUint8(i++)*256**j;return signed&&a>=32768?a-65536:a}
+ const f=read(2),d={}
+ if(!(f&1))d.s=read(2)/100
+ const sizes=[0,2,2,2,3,2,2,2,5,1,1,2,2]
+ for(let k=1;k<=12;k++)if(f&(1<<k)){
+ const x=read(sizes[k],k===6)
+ if(k===2)d.c=x/2
+ if(k===6)d.p=x
+ if(k===4)d.m=x
+ }
+ return d
+}
+function packet(p,c,s){let b=new Uint8Array(8),v=new DataView(b.buffer);[68,s*100,c*2,p].forEach((x,i)=>v.setUint16(i*2,Math.round(x),true));return b}
+function allow(source,w){return source==='MyWhoosh'&&Number.isInteger(w)&&w>=0&&w<=500}
+function relay(b,a,z){const d=decode(b);a({...d});z({...d});return d}
+</script>
+<script>
+const el=id=>document.getElementById(id)
+let rows=[],mode='',dev,timer,epoch=0,target=150,power=100,a=0,z=0
+function log(msg){rows.push({time:new Date().toISOString(),mode,msg});if(rows.length>5000)rows.shift();el('log').textContent=rows.slice(-30).reverse().map(r=>r.time.slice(11,19)+' UTC  '+r.msg).join('\n')}
+function show(d){for(let k of ['p','c','s'])el(k).textContent=d[k]??'—'}
+function stop(){epoch++;clearInterval(timer);if(dev?.gatt.connected)dev.gatt.disconnect();dev=null;mode='';show({});el('status').textContent='已停止';el('counts').textContent='模拟接收端未运行'}
+function reset(m){stop();rows=[];mode=m;el('status').textContent=m;log(m)}
+el('stop').onclick=stop
+el('start').onclick=()=>{reset('模拟');a=z=0;target=150;power=100;timer=setInterval(()=>{
+ power+=Math.round((target-power)*.4)||Math.sign(target-power)
+ let b=packet(power,power?82:0,Math.sqrt(power)*2.2)
+ show(relay(b,()=>a++,()=>z++));el('counts').textContent='MyWhoosh '+a+' 包　智骑 '+z+' 包　目标 '+target+' W';log('模拟 '+power+' W')},500)}
+for(const [id,name] of [['mw','MyWhoosh'],['zq','智骑']])el(id).onclick=()=>{if(mode!=='模拟')return log('请先开始模拟');let w=el('w').valueAsNumber;if(allow(name,w)){target=w;log(name+' 设置 '+w+' W')}else log(name+' 请求被拒绝，目标仍为 '+target+' W')}
+el('connect').onclick=async()=>{
+ if(!navigator.bluetooth)return log('此浏览器环境无法使用 Web Bluetooth')
+ reset('实机');let e=epoch
+ try{
+ let device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[0x1826,0x1818,0x1816,0x180a]})
+ if(e!==epoch)return
+ dev=device;device.addEventListener('gattserverdisconnected',()=>{if(e===epoch){log('连接断开');stop()}},{once:true})
+ let server=await device.gatt.connect()
+ if(e!==epoch){if(device!==dev)server.disconnect();return}
+ let ch
+ for(let service of await server.getPrimaryServices()){
+ if(e!==epoch)return
+ log('服务 '+service.uuid)
+ for(let c of await service.getCharacteristics()){
+ if(e!==epoch)return
+ log(c.uuid+' '+['read','write','notify','indicate','writeWithoutResponse'].filter(k=>c.properties[k]).join(' '))
+ if(service.uuid.startsWith('00001826')&&c.uuid.startsWith('00002ad2'))ch=c
+ }}
+ if(e!==epoch)return
+ if(!ch)throw Error('未发现 FTMS Indoor Bike Data')
+ ch.addEventListener('characteristicvaluechanged',event=>{
+ if(e!==epoch)return
+ let v=event.target.value,b=new Uint8Array(v.buffer,v.byteOffset,v.byteLength)
+ log(Array.from(b,x=>x.toString(16).padStart(2,'0')).join(' '))
+ try{show(decode(b))}catch(err){show({});log(err.message)}
+ })
+ await ch.startNotifications();if(e===epoch)log('已订阅 2AD2，等待踩踏')
+ }catch(err){if(e===epoch){log(String(err));stop()}}
+}
+el('save').onclick=()=>{let link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify(rows,null,2)],{type:'application/json'}));link.download='XXPRO-'+Date.now()+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1500)}
+</script></html>

@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.16)
+set(PROJECT_VER "3.1.0")
+set(COMPONENTS main)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(xxpro_native)
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    # IDF 5.5.2 NimBLE ble_gap.c has an extra pair of parentheses.
+    idf_component_get_property(bt_lib bt COMPONENT_LIB)
+    target_compile_options(${bt_lib} PRIVATE -Wno-error=parentheses-equality)
+endif()

@@ -1,0 +1,306 @@
+#include "control.h"
+#include <string.h>
+
+static uint8_t lower_ascii(uint8_t x) { return x >= 'A' && x <= 'Z' ? (uint8_t)(x + 32) : x; }
+static int16_t le16s(const uint8_t *a) { return (int16_t)(a[0] | ((uint16_t)a[1] << 8)); }
+static uint16_t le16u(const uint8_t *a) { return (uint16_t)(a[0] | ((uint16_t)a[1] << 8)); }
+static void put16u(uint8_t *a, uint16_t v) { a[0] = (uint8_t)(v & 0xffu); a[1] = (uint8_t)(v >> 8); }
+static int clamp_int(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static void sanitize_name(char *buf, size_t cap, const char *fallback) {
+    buf[cap - 1] = '\0';
+    size_t n = 0;
+    while (n < cap - 1 && buf[n]) {
+        unsigned char ch = (unsigned char)buf[n];
+        if (ch < 32 || ch > 126) break;
+        n++;
+    }
+    buf[n] = '\0';
+    if (!n) {
+        size_t fl = strlen(fallback);
+        if (fl >= cap) fl = cap - 1;
+        memcpy(buf, fallback, fl);
+        buf[fl] = '\0';
+    }
+}
+
+void config_defaults(xxpro_config_t *c) {
+    memset(c, 0, sizeof(*c));
+    c->ctrl_mode = CTRL_MODE_EP1;
+    c->limit_action = LIMIT_REJECT;
+    c->sys_flags = SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS;
+    c->led_level = 26;
+    c->power_max = POWER_MAX;
+    c->grade_limit = GRADE_LIMIT;
+    c->stale_timeout_ms = 5000;
+    c->sim.mode = SIM_PASSTHROUGH;
+    c->sim.scope = 0x03;
+    c->sim.flags = SIM_FLAG_AUTO_SPEED;
+    c->sim.synth_power_w = 150;
+    c->sim.synth_cadence_rpm = 85;
+    c->sim.synth_speed_100 = 3000;
+    c->sim.synth_hr_bpm = 0;
+    c->sim.power_scale_pct = 100;
+    c->sim.power_offset_w = 0;
+    c->sim.cadence_scale_pct = 100;
+    c->sim.speed_scale_pct = 100;
+    memcpy(c->trainer_name, "Think XX01-1004014", 19);
+    memcpy(c->ctrl_name, "XXPRO-CTRL", 11);
+}
+
+void config_sanitize(xxpro_config_t *c) {
+    if (c->ctrl_mode > CTRL_MODE_LOCKED) c->ctrl_mode = CTRL_MODE_EP1;
+    if (c->limit_action > LIMIT_CLAMP) c->limit_action = LIMIT_REJECT;
+    c->sys_flags &= (SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_PERSIST_SIM);
+    c->power_max = (uint16_t)clamp_int(c->power_max, 50, 2000);
+    c->grade_limit = (uint16_t)clamp_int(c->grade_limit, 50, 2000);
+    c->stale_timeout_ms = (uint16_t)clamp_int(c->stale_timeout_ms, 2000, 30000);
+    if (c->sim.mode > SIM_SYNTHETIC) c->sim.mode = SIM_PASSTHROUGH;
+    c->sim.scope &= 0x03u;
+    c->sim.flags &= (SIM_FLAG_JITTER | SIM_FLAG_AUTO_SPEED | SIM_FLAG_ERG_REV_SCALE | SIM_FLAG_OFFLINE_ALLOW);
+    c->sim.synth_power_w = (uint16_t)clamp_int(c->sim.synth_power_w, 0, 2000);
+    c->sim.synth_cadence_rpm = (uint16_t)clamp_int(c->sim.synth_cadence_rpm, 0, 200);
+    c->sim.synth_speed_100 = (uint16_t)clamp_int(c->sim.synth_speed_100, 0, 10000);
+    if (c->sim.synth_hr_bpm > 220) c->sim.synth_hr_bpm = 220;
+    if (c->sim.synth_hr_bpm > 0 && c->sim.synth_hr_bpm < 35) c->sim.synth_hr_bpm = 35;
+    c->sim.power_scale_pct = (uint16_t)clamp_int(c->sim.power_scale_pct, 25, 300);
+    c->sim.power_offset_w = (int16_t)clamp_int(c->sim.power_offset_w, -200, 200);
+    c->sim.cadence_scale_pct = (uint16_t)clamp_int(c->sim.cadence_scale_pct, 50, 200);
+    c->sim.speed_scale_pct = (uint16_t)clamp_int(c->sim.speed_scale_pct, 50, 200);
+    sanitize_name(c->trainer_name, TRAINER_NAME_MAX, "Think XX01-1004014");
+    sanitize_name(c->ctrl_name, CTRL_NAME_MAX, "XXPRO-CTRL");
+}
+
+void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
+    memset(out, 0, ADMIN_CONFIG_LEN);
+    out[0] = ADMIN_PROTO_VER;
+    out[1] = c->ctrl_mode;
+    out[2] = c->limit_action;
+    out[3] = c->sys_flags;
+    put16u(out + 4, c->power_max);
+    put16u(out + 6, c->grade_limit);
+    put16u(out + 8, c->stale_timeout_ms);
+    out[10] = c->led_level;
+    out[11] = c->sim.mode;
+    out[12] = c->sim.scope;
+    out[13] = c->sim.flags;
+    put16u(out + 14, c->sim.synth_power_w);
+    put16u(out + 16, c->sim.synth_cadence_rpm);
+    put16u(out + 18, c->sim.synth_speed_100);
+    out[20] = c->sim.synth_hr_bpm;
+    put16u(out + 22, c->sim.power_scale_pct);
+    put16u(out + 24, (uint16_t)c->sim.power_offset_w);
+    put16u(out + 26, c->sim.cadence_scale_pct);
+    put16u(out + 28, c->sim.speed_scale_pct);
+    memcpy(out + 30, c->trainer_name, TRAINER_NAME_MAX);
+    memcpy(out + 54, c->ctrl_name, CTRL_NAME_MAX);
+}
+
+bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
+    if (!in || !out || in[0] != ADMIN_PROTO_VER) return false;
+    memset(out, 0, sizeof(*out));
+    out->ctrl_mode = in[1];
+    out->limit_action = in[2];
+    out->sys_flags = in[3];
+    out->power_max = le16u(in + 4);
+    out->grade_limit = le16u(in + 6);
+    out->stale_timeout_ms = le16u(in + 8);
+    out->led_level = in[10];
+    out->sim.mode = in[11];
+    out->sim.scope = in[12];
+    out->sim.flags = in[13];
+    out->sim.synth_power_w = le16u(in + 14);
+    out->sim.synth_cadence_rpm = le16u(in + 16);
+    out->sim.synth_speed_100 = le16u(in + 18);
+    out->sim.synth_hr_bpm = in[20];
+    out->sim.power_scale_pct = le16u(in + 22);
+    out->sim.power_offset_w = le16s(in + 24);
+    out->sim.cadence_scale_pct = le16u(in + 26);
+    out->sim.speed_scale_pct = le16u(in + 28);
+    memcpy(out->trainer_name, in + 30, TRAINER_NAME_MAX);
+    memcpy(out->ctrl_name, in + 54, CTRL_NAME_MAX);
+    config_sanitize(out);
+    return true;
+}
+
+bool trainer_name_match(const uint8_t *a, size_t n, const char *expected) {
+    if (!expected || !expected[0]) return false;
+    size_t target_len = strlen(expected);
+    while (n && a[0] && a[0] < n) {
+        size_t len = a[0];
+        if ((a[1] == 8 || a[1] == 9) && len == target_len + 1) {
+            size_t i = 0;
+            while (i < target_len && lower_ascii(a[i + 2]) == lower_ascii((uint8_t)expected[i])) i++;
+            if (i == target_len) return true;
+        }
+        n -= len + 1;
+        a += len + 1;
+    }
+    return false;
+}
+
+bool trainer_name(const uint8_t *a, size_t n) {
+    return trainer_name_match(a, n, "Think XX01-1004014");
+}
+
+uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum endpoint ep,
+                            const uint8_t *in, size_t n, uint8_t out[7], bool *clamped) {
+    if (clamped) *clamped = false;
+    if (!p || !cfg || !in || !out) return 3;
+    if (!n || n > 7) return 3;
+    memcpy(out, in, n);
+
+    if (ep == VIEW || ep == UNKNOWN) return 5;
+    if (ep == CONTROL) {
+        if (cfg->ctrl_mode == CTRL_MODE_LOCKED || cfg->ctrl_mode == CTRL_MODE_WEB) return 5;
+    } else if (ep == ADMIN) {
+        if (cfg->ctrl_mode != CTRL_MODE_WEB && out[0] != 0x01 && out[0] != 0x08) return 5;
+    }
+
+    if (out[0] && !p->granted) return 5;
+
+    switch (out[0]) {
+        case 0: case 1: case 7:
+            return n == 1 ? 0 : 3;
+        case 8:
+            return n == 2 && (out[1] == 1 || out[1] == 2) ? 0 : 3;
+        case 4:
+            if (!(p->capabilities & 0x0004u)) return 2;
+            return n == 2 ? 0 : 3;
+        case 5: {
+            if (!(p->capabilities & 0x0008u)) return 2;
+            if (n != 3) return 3;
+            int w = le16s(out + 1);
+            if (ep == CONTROL && cfg->sim.mode == SIM_SCALE &&
+                (cfg->sim.flags & SIM_FLAG_ERG_REV_SCALE) && cfg->sim.power_scale_pct >= 25) {
+                int adj = ((w - cfg->sim.power_offset_w) * 100 + (int)cfg->sim.power_scale_pct / 2) /
+                          (int)cfg->sim.power_scale_pct;
+                w = adj < 0 ? 0 : adj;
+                put16u(out + 1, (uint16_t)w);
+            }
+            int hi = (p->hi && p->hi < cfg->power_max) ? (int)p->hi : (int)cfg->power_max;
+            int lo = (int)p->lo;
+            if (lo > hi) lo = hi;
+            bool out_of_range = (w < lo || w > hi);
+            bool bad_step = (p->step && ((w - lo) % (int)p->step != 0));
+            if (out_of_range || bad_step) {
+                if (cfg->limit_action == LIMIT_CLAMP) {
+                    int cw = clamp_int(w, lo, hi);
+                    if (p->step) cw = lo + ((cw - lo) / (int)p->step) * (int)p->step;
+                    put16u(out + 1, (uint16_t)cw);
+                    if (clamped) *clamped = true;
+                    return 0;
+                }
+                return 3;
+            }
+            return 0;
+        }
+        case 17: {
+            if (!(p->capabilities & 0x2000u)) return 2;
+            if (n != 7) return 3;
+            int wind = le16s(out + 1);
+            int grade = le16s(out + 3);
+            int crr = out[5], cw = out[6];
+            int gl = (int)cfg->grade_limit;
+            bool oob = (wind < -5000 || wind > 5000 || grade < -gl || grade > gl || crr > 100 || cw > 100);
+            if (oob) {
+                if (cfg->limit_action == LIMIT_CLAMP) {
+                    int nwind = clamp_int(wind, -5000, 5000);
+                    int ngrade = clamp_int(grade, -gl, gl);
+                    int ncrr = clamp_int(crr, 0, 100);
+                    int ncw = clamp_int(cw, 0, 100);
+                    put16u(out + 1, (uint16_t)(int16_t)nwind);
+                    put16u(out + 3, (uint16_t)(int16_t)ngrade);
+                    out[5] = (uint8_t)ncrr;
+                    out[6] = (uint8_t)ncw;
+                    if (clamped) *clamped = true;
+                    return 0;
+                }
+                return 3;
+            }
+            return 0;
+        }
+        default:
+            return 2;
+    }
+}
+
+uint8_t validate(const policy_t *p, enum endpoint ep, const uint8_t *b, size_t n) {
+    xxpro_config_t def;
+    config_defaults(&def);
+    uint8_t tmp[7];
+    return process_control_cmd(p, &def, ep, b, n, tmp, NULL);
+}
+
+uint16_t estimate_speed100(int watts) {
+    if (watts <= 0) return 0;
+    static const uint16_t w_pts[] = { 0, 50, 100, 150, 200, 250, 300, 400, 500, 800, 1500 };
+    static const uint16_t s_pts[] = { 0, 1850, 2480, 2900, 3240, 3530, 3790, 4220, 4600, 5450, 6800 };
+    const size_t cnt = sizeof(w_pts) / sizeof(w_pts[0]);
+    if (watts >= (int)w_pts[cnt - 1]) return s_pts[cnt - 1];
+    for (size_t i = 1; i < cnt; i++) {
+        if (watts <= (int)w_pts[i]) {
+            int dw = w_pts[i] - w_pts[i - 1];
+            int ds = s_pts[i] - s_pts[i - 1];
+            return (uint16_t)(s_pts[i - 1] + ((watts - w_pts[i - 1]) * ds + dw / 2) / dw);
+        }
+    }
+    return 0;
+}
+
+size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
+                           const bike_sample_t *raw, uint32_t seq,
+                           bike_sample_t *out, uint8_t pkt[9]) {
+    bike_sample_t s = raw ? *raw : (bike_sample_t){0};
+    bool apply = (ep == VIEW || ep == CONTROL) && ((cfg->sim.scope & (1u << (unsigned)ep)) != 0);
+
+    if (apply && cfg->sim.mode == SIM_SYNTHETIC) {
+        int w = (int)cfg->sim.synth_power_w;
+        int rpm = (int)cfg->sim.synth_cadence_rpm;
+        int spd = (int)cfg->sim.synth_speed_100;
+        if (cfg->sim.flags & SIM_FLAG_JITTER) {
+            static const int8_t jw[8] = { 0, 2, 3, 1, -1, -3, -2, 1 };
+            static const int8_t jc[8] = { 0, 1, 1, 0, -1, -1, -2, 1 };
+            if (w > 5) w += jw[seq & 7u];
+            if (rpm > 5) rpm += jc[(seq >> 1) & 7u];
+        }
+        w = clamp_int(w, 0, 2000);
+        rpm = clamp_int(rpm, 0, 200);
+        if (cfg->sim.flags & SIM_FLAG_AUTO_SPEED) {
+            spd = estimate_speed100(w);
+        }
+        s.watts = (int16_t)w;
+        s.rpm2 = (uint16_t)(rpm * 2);
+        s.speed100 = (uint16_t)clamp_int(spd, 0, 10000);
+        s.hr_bpm = cfg->sim.synth_hr_bpm;
+    } else if (apply && cfg->sim.mode == SIM_SCALE) {
+        int w = (int)s.watts;
+        if (w > 0 || cfg->sim.power_offset_w > 0) {
+            w = (w * (int)cfg->sim.power_scale_pct + 50) / 100 + cfg->sim.power_offset_w;
+        }
+        w = clamp_int(w, 0, 2000);
+        int rpm2 = ((int)s.rpm2 * (int)cfg->sim.cadence_scale_pct + 50) / 100;
+        int spd = (cfg->sim.flags & SIM_FLAG_AUTO_SPEED)
+                      ? (int)estimate_speed100(w)
+                      : (((int)s.speed100 * (int)cfg->sim.speed_scale_pct + 50) / 100);
+        s.watts = (int16_t)w;
+        s.rpm2 = (uint16_t)clamp_int(rpm2, 0, 400);
+        s.speed100 = (uint16_t)clamp_int(spd, 0, 10000);
+        if (cfg->sim.synth_hr_bpm > 0) s.hr_bpm = cfg->sim.synth_hr_bpm;
+    } else {
+        if (apply && cfg->sim.synth_hr_bpm > 0) s.hr_bpm = cfg->sim.synth_hr_bpm;
+    }
+
+    if (out) *out = s;
+
+    pkt[0] = 0x44;
+    pkt[1] = s.hr_bpm ? 0x02 : 0x00;
+    put16u(pkt + 2, s.speed100);
+    put16u(pkt + 4, s.rpm2);
+    put16u(pkt + 6, (uint16_t)s.watts);
+    if (s.hr_bpm) {
+        pkt[8] = s.hr_bpm;
+        return 9;
+    }
+    return 8;
+}

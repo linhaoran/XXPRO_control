@@ -1,0 +1,22 @@
+# ESP-IDF build outputs & generated sdkconfigs
+native/build*/
+native/managed_components/
+native/dependencies.lock
+native/sdkconfig
+native/sdkconfig.old
+native/sdkconfig.esp32*
+native/*.log
+
+# Whole-flash board backups & large binary archives
+native/backups/
+*.zip
+results/*.bin
+results/XXPRO-S3-spi-v4-20261216/
+results/XXPRO-S3-spi-v4-20261216-check/
+
+# Python / OS / Editor
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.vscode/

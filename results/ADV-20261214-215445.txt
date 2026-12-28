@@ -1,0 +1,3 @@
+﻿XX PRO | AIR = trainer 14, CONFIG = bridge 15 (configured, not over the air)
+TransportError('failed to access COM11')
+未找到真机。确认通电且未被其他设备连接。

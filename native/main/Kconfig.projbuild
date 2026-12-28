@@ -1,0 +1,7 @@
+menu "XX PRO"
+config XXPRO_RADIO_TEST
+    bool "Radio-only dual advertising test"
+    default n
+    help
+        Start both endpoints without a trainer. No fake telemetry or control.
+endmenu

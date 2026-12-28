@@ -1,0 +1,84 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+
+#define NO_LINK UINT16_MAX
+#define POWER_MAX 500
+#define GRADE_LIMIT 300
+
+#define ADMIN_PROTO_VER 1
+#define ADMIN_STATE_LEN 64
+#define ADMIN_CONFIG_LEN 76
+#define TRAINER_NAME_MAX 24
+#define CTRL_NAME_MAX 20
+
+enum endpoint { VIEW = 0, CONTROL = 1, ADMIN = 2, UNKNOWN = 3 };
+enum ctrl_mode { CTRL_MODE_EP1 = 0, CTRL_MODE_AUTO = 1, CTRL_MODE_WEB = 2, CTRL_MODE_LOCKED = 3 };
+enum limit_action { LIMIT_REJECT = 0, LIMIT_CLAMP = 1 };
+enum sim_mode { SIM_PASSTHROUGH = 0, SIM_SCALE = 1, SIM_SYNTHETIC = 2 };
+
+#define SYS_FLAG_AUTO_RECONNECT 0x01u
+#define SYS_FLAG_MERGE_DUPS     0x02u
+#define SYS_FLAG_PERSIST_SIM    0x04u
+
+#define SIM_FLAG_JITTER         0x01u
+#define SIM_FLAG_AUTO_SPEED     0x02u
+#define SIM_FLAG_ERG_REV_SCALE  0x04u
+#define SIM_FLAG_OFFLINE_ALLOW  0x08u
+
+typedef struct {
+    uint16_t capabilities, lo, hi, step;
+    bool granted;
+} policy_t;
+
+typedef struct {
+    uint8_t mode;
+    uint8_t scope;
+    uint8_t flags;
+    uint8_t synth_hr_bpm;
+    uint16_t synth_power_w;
+    uint16_t synth_cadence_rpm;
+    uint16_t synth_speed_100;
+    uint16_t power_scale_pct;
+    int16_t power_offset_w;
+    uint16_t cadence_scale_pct;
+    uint16_t speed_scale_pct;
+} sim_config_t;
+
+typedef struct {
+    uint8_t ctrl_mode;
+    uint8_t limit_action;
+    uint8_t sys_flags;
+    uint8_t led_level;
+    uint16_t power_max;
+    uint16_t grade_limit;
+    uint16_t stale_timeout_ms;
+    sim_config_t sim;
+    char trainer_name[TRAINER_NAME_MAX];
+    char ctrl_name[CTRL_NAME_MAX];
+} xxpro_config_t;
+
+typedef struct {
+    uint16_t speed100;
+    uint16_t rpm2;
+    int16_t watts;
+    uint8_t hr_bpm;
+} bike_sample_t;
+
+void config_defaults(xxpro_config_t *c);
+void config_sanitize(xxpro_config_t *c);
+void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]);
+bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out);
+
+bool trainer_name_match(const uint8_t *raw, size_t n, const char *expected);
+bool trainer_name(const uint8_t *raw, size_t n);
+
+uint8_t validate(const policy_t *p, enum endpoint ep, const uint8_t *cmd, size_t n);
+uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum endpoint ep,
+                            const uint8_t *in, size_t n, uint8_t out[7], bool *clamped);
+
+uint16_t estimate_speed100(int watts);
+size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
+                           const bike_sample_t *raw, uint32_t seq,
+                           bike_sample_t *out, uint8_t pkt[9]);
