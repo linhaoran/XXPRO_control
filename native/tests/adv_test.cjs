@@ -9,10 +9,14 @@ console.log(`#include <stdint.h>
 #include <string.h>
 #include <assert.h>
 #include "control.h"
+static inline const char *trainer_live_name(void) { return ""; }
 static void check_all(int hr_on) {
   xxpro_config_t cfg;
   config_defaults(&cfg);
-  if (hr_on) cfg.sim.synth_hr_bpm = 150;
+  if (hr_on) {
+    cfg.sys_flags |= SYS_FLAG_EXPOSE_HRS;
+    cfg.sim.synth_hr_bpm = 150;
+  }
   for (unsigned i = 0; i < 3; i++) {
 ${body}
     if (i == 0) {
@@ -36,8 +40,20 @@ ${body}
     }
   }
 }
+static void check_wildcard_fallback(void) {
+  xxpro_config_t cfg;
+  config_defaults(&cfg);
+  memcpy(cfg.trainer_name, "Think*", 7);
+  unsigned i = 0;
+${body}
+  uint8_t x[] = {${bytes('02010607032618161818180b09585850524f2d56494557')}};
+  (void)response;
+  (void)response_len;
+  assert(adv_len == sizeof x && !memcmp(x, adv, sizeof x));
+}
 int main(void) {
   check_all(0);
   check_all(1);
+  check_wildcard_fallback();
   return 0;
 }`);

@@ -51,7 +51,8 @@ void config_defaults(xxpro_config_t *c) {
 void config_sanitize(xxpro_config_t *c) {
     if (c->ctrl_mode > CTRL_MODE_EP0) c->ctrl_mode = CTRL_MODE_EP1;
     if (c->limit_action > LIMIT_CLAMP) c->limit_action = LIMIT_REJECT;
-    c->sys_flags &= (SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_PERSIST_SIM);
+    c->sys_flags &= (SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_PERSIST_SIM |
+                     SYS_FLAG_EXPOSE_HRS | SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE);
     c->power_max = (uint16_t)clamp_int(c->power_max, 50, 2000);
     c->grade_limit = (uint16_t)clamp_int(c->grade_limit, 50, 2000);
     c->stale_timeout_ms = (uint16_t)clamp_int(c->stale_timeout_ms, 2000, 30000);
@@ -126,15 +127,40 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
     return true;
 }
 
+static bool wildcard_match_ci(const char *pat, const uint8_t *txt, size_t txt_len) {
+    size_t p = 0, t = 0, star = (size_t)-1, match = 0;
+    while (t < txt_len) {
+        if (pat[p] == '*') {
+            star = p++;
+            match = t;
+        } else if (pat[p] == '?' || lower_ascii((uint8_t)pat[p]) == lower_ascii(txt[t])) {
+            p++;
+            t++;
+        } else if (star != (size_t)-1) {
+            p = star + 1;
+            t = ++match;
+        } else {
+            return false;
+        }
+    }
+    while (pat[p] == '*') p++;
+    return pat[p] == '\0';
+}
+
+bool name_has_wildcard(const char *s) {
+    if (!s) return false;
+    for (size_t i = 0; s[i]; i++) {
+        if (s[i] == '*' || s[i] == '?') return true;
+    }
+    return false;
+}
+
 bool trainer_name_match(const uint8_t *a, size_t n, const char *expected) {
     if (!expected || !expected[0]) return false;
-    size_t target_len = strlen(expected);
     while (n && a[0] && a[0] < n) {
         size_t len = a[0];
-        if ((a[1] == 8 || a[1] == 9) && len == target_len + 1) {
-            size_t i = 0;
-            while (i < target_len && lower_ascii(a[i + 2]) == lower_ascii((uint8_t)expected[i])) i++;
-            if (i == target_len) return true;
+        if ((a[1] == 8 || a[1] == 9) && len > 1) {
+            if (wildcard_match_ci(expected, a + 2, len - 1)) return true;
         }
         n -= len + 1;
         a += len + 1;

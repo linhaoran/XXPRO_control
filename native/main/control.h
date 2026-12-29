@@ -10,7 +10,7 @@
 #define ADMIN_PROTO_VER 1
 #define ADMIN_STATE_LEN 72
 #define ADMIN_CONFIG_LEN 76
-#define ADMIN_FW_MINOR 6
+#define ADMIN_FW_MINOR 7
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 
@@ -23,6 +23,9 @@ enum sim_mode { SIM_PASSTHROUGH = 0, SIM_SCALE = 1, SIM_SYNTHETIC = 2 };
 #define SYS_FLAG_AUTO_RECONNECT 0x01u
 #define SYS_FLAG_MERGE_DUPS     0x02u
 #define SYS_FLAG_PERSIST_SIM    0x04u
+#define SYS_FLAG_EXPOSE_HRS     0x08u
+#define SYS_FLAG_EP0_DISABLE    0x10u
+#define SYS_FLAG_EP1_DISABLE    0x20u
 
 #define SIM_FLAG_JITTER         0x01u
 #define SIM_FLAG_AUTO_SPEED     0x02u
@@ -108,6 +111,7 @@ void config_sanitize(xxpro_config_t *c);
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]);
 bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out);
 
+bool name_has_wildcard(const char *s);
 bool trainer_name_match(const uint8_t *raw, size_t n, const char *expected);
 bool trainer_name(const uint8_t *raw, size_t n);
 bool adv_extract_info(const uint8_t *raw, size_t n, char *name_out, size_t name_cap, bool *has_ftms);

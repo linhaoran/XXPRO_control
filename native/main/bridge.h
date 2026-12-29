@@ -18,6 +18,7 @@ void trainer_close(void);
 int trainer_write(const uint8_t *data, size_t len);
 bool trainer_joining(void);
 bool trainer_is_live(void);
+const char *trainer_live_name(void);
 int8_t trainer_rssi(void);
 
 void bridge_online(void);

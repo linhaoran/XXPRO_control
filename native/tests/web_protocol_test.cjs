@@ -39,7 +39,7 @@ assert.deepStrictEqual(app.decodeConfig(new DataView(defBytes.buffer)), def);
 const custom = {
   ctrlMode: 3,
   limitAction: 1,
-  sysFlags: 0x07,
+  sysFlags: 0x3f,
   powerMax: 1850,
   gradeLimit: 1500,
   staleTimeoutMs: 12000,
@@ -173,10 +173,14 @@ assert.strictEqual(wm.ifactor, 1);
 assert.strictEqual(wm.tss, 100);
 assert.strictEqual(wm.workKj, 720);
 
-// 5b. BLE scan line parser & Markdown acceptance report
+// 5b. BLE scan line parser, wildcard matcher & Markdown acceptance report
 assert.deepStrictEqual(app.parseScanLine('SCAN -56 1 Think XX01-1004014'), { rssi: -56, hasFtms: true, name: 'Think XX01-1004014' });
 assert.deepStrictEqual(app.parseScanLine('SCAN -70 0 Forerunner 255'), { rssi: -70, hasFtms: false, name: 'Forerunner 255' });
 assert.strictEqual(app.parseScanLine('SCAN DONE 2'), null);
+assert.strictEqual(app.wildcardMatch('', 'Think XX01-1004014'), true);
+assert.strictEqual(app.wildcardMatch('think*', 'Think XX01-1004014'), true);
+assert.strictEqual(app.wildcardMatch('*xx01-10040??', 'Think XX01-1004014'), true);
+assert.strictEqual(app.wildcardMatch('*kickr*', 'Think XX01-1004014'), false);
 const md = app.buildAcceptanceMarkdown(
   [{ id: 'QA-01', title: '连接测试' }],
   { 'QA-01': { status: 'pass', note: '正常', snap: 'heap=160K' } },
@@ -193,6 +197,67 @@ assert.strictEqual(
   app.formatCsvRow({ iso: '2026-12-29T00:00:00Z', tag: 'TX', text: 'say "hi"' }),
   '"2026-12-29T00:00:00Z","TX","say ""hi"""'
 );
+
+// 6a. Onboard Flash Log (B1) binary codec, CRC32 & CSV/TXT exporters
+assert.strictEqual(app.crc32(new TextEncoder().encode('123456789')), 0xCBF43926);
+{
+  const infoBuf = new ArrayBuffer(15);
+  const idv = new DataView(infoBuf);
+  idv.setUint8(0, 0x80); idv.setUint8(1, 0x20); idv.setUint8(2, 0);
+  idv.setUint16(3, 10, true); idv.setUint16(5, 512, true);
+  idv.setUint32(7, 40123, true); idv.setUint32(11, 9, true);
+  assert.deepStrictEqual(app.decodeFlashLogInfo(idv), {
+    ok: true, usedSectors: 10, totalSectors: 512, usedBytes: 40123, bootId: 9
+  });
+
+  const parts = [];
+  const pushRec = (t, bytes) => { parts.push(t, bytes.length, ...bytes); };
+  // BOOT
+  pushRec(0x04, [0, 0, 0, 0, 1, 3, 7, 2]);
+  // TIME_SYNC up=10s, unix_ms=1767000000000
+  const tsB = new ArrayBuffer(12);
+  const tsDv = new DataView(tsB);
+  tsDv.setUint32(0, 10, true);
+  const unixMs = 1767000000000;
+  tsDv.setUint32(4, unixMs >>> 0, true);
+  tsDv.setUint32(8, Math.floor(unixMs / 4294967296), true);
+  pushRec(0x03, new Uint8Array(tsB));
+  // EVENT up=12s "LIVE FTMS"
+  const evTxt = new TextEncoder().encode('LIVE FTMS');
+  const evB = new Uint8Array(4 + evTxt.length);
+  new DataView(evB.buffer).setUint32(0, 12, true);
+  evB.set(evTxt, 4);
+  pushRec(0x02, evB);
+  // SAMPLE up=15s speed=32.50 rpm=90.5 raw=200 out=205 tgt=210 grade=1.50 hr=150 flags=live|ep0|ep1|ERG
+  const smB = new ArrayBuffer(18);
+  const smDv = new DataView(smB);
+  smDv.setUint32(0, 15, true);
+  smDv.setUint16(4, 3250, true);
+  smDv.setUint16(6, 181, true);
+  smDv.setInt16(8, 200, true);
+  smDv.setInt16(10, 205, true);
+  smDv.setUint16(12, 210, true);
+  smDv.setInt16(14, 150, true);
+  smDv.setUint8(16, 150);
+  smDv.setUint8(17, 0x01 | 0x02 | 0x04 | (1 << 3));
+  pushRec(0x01, new Uint8Array(smB));
+
+  const dec = app.decodeFlashLogRecords(new Uint8Array(parts));
+  assert.strictEqual(dec.badRecords, 0);
+  assert.strictEqual(dec.boot.chip, 'ESP32-C3');
+  assert.strictEqual(dec.events.length, 3);
+  assert.strictEqual(dec.samples.length, 1);
+  assert.strictEqual(dec.samples[0].outW, 205);
+  assert.strictEqual(dec.samples[0].rpm, 90.5);
+  assert.strictEqual(dec.samples[0].speedKmh, 32.5);
+  assert.strictEqual(dec.samples[0].gradePct, 1.5);
+  assert.strictEqual(dec.samples[0].mode, 'ERG');
+  assert(dec.samples[0].iso.endsWith('Z'));
+  const fcsv = app.flashRecordsToCsv(dec);
+  const ftxt = app.flashRecordsToText(dec);
+  assert(fcsv.includes('uptime_s,iso,raw_w,out_w') && fcsv.includes(',205,90.5,32.5,150,ERG,210,1.5,'));
+  assert(ftxt.includes('LIVE FTMS') && ftxt.includes('BOOT:'));
+}
 
 // 6. GATT serial queue guarantees non-overlapping execution even across failures
 (async () => {
@@ -217,7 +282,7 @@ assert.strictEqual(
   await assert.rejects(p2, /boom/);
   assert.strictEqual(await p3, 'ok3');
   assert.deepStrictEqual(order, ['1-start', '1-end', '2-start', '3-start', '3-end']);
-  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B state, 76B config, RSSI, CSV, GATT queue)');
+  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B/72B state, 76B config, Flash log B1, RSSI, CSV, GATT queue)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

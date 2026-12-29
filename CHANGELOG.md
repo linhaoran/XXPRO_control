@@ -4,6 +4,22 @@
 
 ---
 
+## [v3.7.0] - 2026-12-30
+
+### 修复
+- **修复 `XXPRO-CTRL` 在 MyWhoosh 中被误识别为 0 bpm 心率带的问题**：使用 NimBLE `ble_gatts_svc_set_visibility()` 动态控制标准心率服务 `0x180D` 的 GATT 可见性与 EP1 广播声明，新增 `SYS_FLAG_EXPOSE_HRS (0x08)` 显式开关（**默认隐藏**，仅在模拟心率等显式开启时暴露），并补充 `SUB ep=... hr=...` 订阅日志。
+
+### 新增
+- **上行目标通配符匹配与扫描筛选**：`control.c` 新增大小写不敏感通配符匹配 `wildcard_match_ci()`（支持 `*`、`?`）与 `name_has_wildcard()`；使用通配符时，EP0 在连上真机后自动镜像真机实际广播名（未连接前使用 `XXPRO-VIEW`）。控制台新增「**上行设定**」页签，集成目标通配符配置、扫描结果通配符筛选、仅显示 FTMS 过滤，以及骑行台功率模拟/缩放/偏置/平滑。
+- **下行各路信号独立管理与启停开关**：新增 `SYS_FLAG_EP0_DISABLE (0x10)` 与 `SYS_FLAG_EP1_DISABLE (0x20)`（保持 `ADMIN_CONFIG_LEN = 76` 向后兼容 NVS）；控制台新增「**下行管理**」页签，清晰展示 EP0 / EP1 / EP2 每路信号的用途、命名要求说明、生效广播名预览、启停开关、`0x180D` 暴露开关、控制权仲裁与安全限幅、以及 4 Hz 下行信号模拟。
+- **ESP32-C3 板载 Flash 全程环形日志（B1 方案）+ 双渠道导出**：新增 `native/partitions_c3.csv`（`factory` 1.5 MB + `logbuf` 2 MB @ `0x190000`，约 20 小时容量）、`log_store.{h,c}`（BOOT / TIME_SYNC / EVENT / 1 Hz 紧凑采样、双缓冲 4 KB 扇区环形覆盖与异步 `log_flush` 任务）、`usb_cli.{h,c}`（`log help/info/time/clear/dump/dumpbin`）与 `native/tools/pull_board_log.py`（USB 导出与 CRC32 校验）；Admin BLE 新增 `0x20`–`0x24` 与按实际 ATT MTU 分块的 `0xFF` 二进制流式导出，Web 控制台「日志」页新增状态/进度条/CSV&TXT 下载/清空卡片（`sw.js` 缓存更新为 `v3.7.0-log1`）。
+- **版本与缓存同步**：固件 `PROJECT_VER`、DIS `0x2A26`、`ADMIN_FW_MINOR (7)`、Boot 日志与 PWA `sw.js` 缓存统一升级至 `v3.7.0`。
+
+### 测试
+- 扩展离线回归测试覆盖通配符匹配、EP0 通配符回退广播、`SYS_FLAG_EXPOSE_HRS` 广播开关、`sys_flags` 编解码（`0x3F`）与 Web 通配符过滤，`node native/tests/run_tests.cjs` 全部通过（严格 C11 零警告 + constexpr `static_assert`）。
+
+---
+
 ## [v3.6.0] - 2026-12-29
 
 ### 新增

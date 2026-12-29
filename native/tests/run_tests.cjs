@@ -68,12 +68,12 @@ function prepControlForConstexpr() {
   let h = fs.readFileSync(path.join(root, 'native/main/control.h'), 'utf8')
     .replace(/#pragma once/g, '')
     .replace(/#include .*/g, '')
-    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|trainer_|adv_|endpoint_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2');
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|name_|trainer_|adv_|endpoint_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2');
 
   let c = fs.readFileSync(path.join(root, 'native/main/control.c'), 'utf8')
     .replace(/#include .*/g, '')
     .replace(/^static\s+/gm, 'constexpr ')
-    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|trainer_|adv_|endpoint_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2')
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|name_|trainer_|adv_|endpoint_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2')
     .replace(/static const /g, 'constexpr ')
     .replace(/\(bike_sample_t\)\{0\}/g, 'bike_sample_t{}')
     .replace(/memset\(c,\s*0,\s*sizeof\(\*c\)\)/g, '*c = xxpro_config_t{}')
@@ -158,18 +158,22 @@ try {
     // 4d. adv_test.cjs
     let advCpp = advC
       .replace(/#include .*/g, '')
+      .replace(/static inline const char \*trainer_live_name/g, 'constexpr const char *trainer_live_name')
       .replace(/static const /g, 'static constexpr ')
       .replace('static void check_all(int hr_on)', 'constexpr int check_all(int hr_on)')
+      .replace('static void check_wildcard_fallback(void)', 'constexpr int check_wildcard_fallback(void)')
       .replace('int main(void)', 'constexpr int run_adv_test(void)')
       .replace(/assert\(([^;]+)\);/g, 'if (!($1)) return __LINE__;')
       .replace(/memcpy\(adv,\s*admin_adv,\s*sizeof\(admin_adv\)\)/g, 'c_memcpy_u8(adv, admin_adv, sizeof(admin_adv))')
       .replace(/memcpy\(adv,\s*base_adv,\s*9\)/g, 'c_memcpy_u8(adv, base_adv, 9)')
       .replace(/memcpy\(adv \+ 9,\s*name,\s*len\)/g, 'c_memcpy_uc(adv + 9, name, len)')
+      .replace(/memcpy\(cfg\.trainer_name,\s*"Think\*",\s*7\)/g, 'c_memcpy_ch(cfg.trainer_name, "Think*", 7)')
       .replace(/memmove\(/g, 'c_memmove_u8(')
       .replace(/memcmp\(response \+ 2,\s*"XXPRO-CFG",\s*9\)/g, 'c_memcmp_uc(response + 2, "XXPRO-CFG", 9)')
       .replace(/memcmp\(/g, 'c_memcmp_u8(')
       .replace(/\bstrlen\(/g, 'c_strlen(')
-      .replace(/  check_all\(0\);\r?\n  check_all\(1\);/, '  int r = check_all(0); if (r) return r; r = check_all(1); if (r) return r;')
+      .replace(/  check_all\(0\);\r?\n  check_all\(1\);\r?\n  check_wildcard_fallback\(\);/, '  int r = check_all(0); if (r) return r; r = check_all(1); if (r) return r; r = check_wildcard_fallback(); if (r) return r;')
+      .replace(/\r?\n\}\r?\nconstexpr int check_wildcard_fallback/, '\n  return 0;\n}\nconstexpr int check_wildcard_fallback')
       .replace(/\r?\n\}\r?\nconstexpr int run_adv_test/, '\n  return 0;\n}\nconstexpr int run_adv_test');
     const advPath = path.join(tmpDir, 'adv_test.cpp');
     fs.writeFileSync(advPath, `${ctrlBase}\n${advCpp}\nstatic_assert(run_adv_test() == 0);\n`);
@@ -199,6 +203,47 @@ try {
     throw new Error('analyze_serial_log.py unexpected result: ' + outJson);
   }
   console.log('PASS: analyze_serial_log.py (BOOT/STAT/RTT QA summary verified)');
+
+  // 6. Onboard Flash log decoder smoke test (pull_board_log.py --decode-bin)
+  const binPath = path.join(tmpDir, 'sample.bin');
+  const outPrefix = path.join(tmpDir, 'decoded');
+  const recList = [];
+  // BOOT
+  recList.push(Buffer.from([0x04, 8, 0, 0, 0, 0, 1, 3, 7, 2]));
+  // TIME_SYNC up=10 unix_ms=1767000000000
+  const tsBuf = Buffer.alloc(14);
+  tsBuf[0] = 0x03; tsBuf[1] = 12;
+  tsBuf.writeUInt32LE(10, 2);
+  tsBuf.writeBigUInt64LE(1767000000000n, 6);
+  recList.push(tsBuf);
+  // EVENT up=12 "LIVE TEST"
+  const evTxt = Buffer.from('LIVE TEST', 'utf8');
+  const evBuf = Buffer.alloc(6 + evTxt.length);
+  evBuf[0] = 0x02; evBuf[1] = 4 + evTxt.length;
+  evBuf.writeUInt32LE(12, 2);
+  evTxt.copy(evBuf, 6);
+  recList.push(evBuf);
+  // SAMPLE up=15 out=210W rpm=90.0 spd=34.00 hr=148 mode=ERG
+  const smBuf = Buffer.alloc(20);
+  smBuf[0] = 0x01; smBuf[1] = 18;
+  smBuf.writeUInt32LE(15, 2);
+  smBuf.writeUInt16LE(3400, 6);
+  smBuf.writeUInt16LE(180, 8);
+  smBuf.writeInt16LE(205, 10);
+  smBuf.writeInt16LE(210, 12);
+  smBuf.writeUInt16LE(210, 14);
+  smBuf.writeInt16LE(0, 16);
+  smBuf[18] = 148;
+  smBuf[19] = 0x0F;
+  recList.push(smBuf);
+  fs.writeFileSync(binPath, Buffer.concat(recList));
+  execFileSync(py, [path.join(root, 'native/tools/pull_board_log.py'), '--decode-bin', binPath, '--out', outPrefix], { stdio: 'inherit' });
+  const evOut = fs.readFileSync(outPrefix + '_events.log', 'utf8');
+  const csvOut = fs.readFileSync(outPrefix + '_ride.csv', 'utf8');
+  if (!evOut.includes('LIVE TEST') || !evOut.includes('ESP32-C3') || !csvOut.includes(',210,90.0,34.0,148,ERG,')) {
+    throw new Error('pull_board_log.py unexpected output');
+  }
+  console.log('PASS: pull_board_log.py (--decode-bin verified BOOT/TIME/EVENT/SAMPLE)');
 
   console.log('\nALL REGRESSION TESTS PASSED.');
 } finally {

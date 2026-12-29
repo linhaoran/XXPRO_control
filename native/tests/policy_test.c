@@ -20,6 +20,14 @@ int main(void) {
     name[19] = '5';
     assert(!trainer_name(name, sizeof(name) - 1));
     assert(trainer_name_match(name, sizeof(name) - 1, "Think XX01-1004015"));
+    assert(!name_has_wildcard("Think XX01-1004015"));
+    assert(name_has_wildcard("Think*"));
+    assert(name_has_wildcard("Think XX01-100401?"));
+    assert(trainer_name_match(name, sizeof(name) - 1, "think*"));
+    assert(trainer_name_match(name, sizeof(name) - 1, "*1004015"));
+    assert(trainer_name_match(name, sizeof(name) - 1, "Think XX01-100401?"));
+    assert(!trainer_name_match(name, sizeof(name) - 1, "KICKR*"));
+    assert(!trainer_name_match(name, sizeof(name) - 1, "Think XX01-100401"));
 
     assert(validate(&p, VIEW, req, 1) == 5);
     assert(validate(&p, UNKNOWN, req, 1) == 5);
@@ -260,6 +268,16 @@ int main(void) {
     // Coasting (0 speed, 0 rpm) keeps wheel & crank counters unchanged
     assert(pack_csc_measurement(&csc, 0, 0, 1000, csc_pkt) == 11);
     assert(csc.wheel_revs == 9 && csc.crank_revs == 3);
+
+    // 13. v3.7 sys_flags round-trip (EXPOSE_HRS, EP0_DISABLE, EP1_DISABLE)
+    config_defaults(&cfg);
+    assert((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) == 0);
+    assert((cfg.sys_flags & SYS_FLAG_EP0_DISABLE) == 0);
+    assert((cfg.sys_flags & SYS_FLAG_EP1_DISABLE) == 0);
+    cfg.sys_flags = 0xFF;
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(dec.sys_flags == 0x3F);
 
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);

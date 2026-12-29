@@ -415,6 +415,57 @@ input[type="range"] {
   .key-hints { grid-template-columns: 1fr; }
 }
 
+.ep-grid {
+  display: grid;
+  gap: 10px;
+}
+.ep-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+.ep-card.ep-admin {
+  opacity: 0.9;
+}
+.ep-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ep-head strong { display: block; font-size: 14px; }
+.ep-head small { display: block; font-size: 12px; color: var(--muted); }
+.ep-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ep-switch input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+.ep-meta {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text);
+}
+.ep-rule {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.hrs-toggle {
+  background: #0d151f;
+  border: 1px solid rgba(255, 182, 72, 0.3);
+}
+
 .scan-list {
   margin-top: 8px;
 }

@@ -8,6 +8,7 @@ static int sub;
 static bool scanning, connecting, live, closing;
 static int64_t deadline, last_bad_fmt;
 static int8_t last_rssi = -127;
+static char live_name[TRAINER_NAME_MAX];
 
 #define DISCOVERY_MAX 16
 static bool disc_mode;
@@ -32,6 +33,7 @@ void trainer_reset(void) {
     scanning = connecting = live = closing = disc_mode = false;
     deadline = millis() + 1500;
     last_rssi = -127;
+    live_name[0] = '\0';
     policy = (policy_t){0};
 }
 
@@ -146,6 +148,7 @@ static void report_discovered(const ble_addr_t *a, int8_t rssi, const uint8_t *r
 static void found(const ble_addr_t *a, int8_t rssi, const uint8_t *raw, size_t n) {
     if (disc_mode) report_discovered(a, rssi, raw, n);
     if (!scanning || disc_mode || !trainer_name_match(raw, n, cfg.trainer_name)) return;
+    adv_extract_info(raw, n, live_name, sizeof(live_name), NULL);
     ble_addr_t peer = *a;
     scanning = false;
     if (ble_gap_disc_cancel()) { trainer_reset(); return; }
@@ -267,6 +270,7 @@ void trainer_tick(void) {
 
 bool trainer_joining(void) { return connecting || link_id != NO_LINK; }
 bool trainer_is_live(void) { return live; }
+const char *trainer_live_name(void) { return live_name; }
 int8_t trainer_rssi(void) {
     if (link_id == NO_LINK) return -127;
     int8_t r = -127;

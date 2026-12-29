@@ -178,7 +178,7 @@ const sandbox = {
 vm.runInNewContext(jsSrc, sandbox);
 
 (async () => {
-  // 1. Connect BLE & verify initial read + auto CMD 0x06 history replay
+  // 1. Connect BLE & verify initial read + auto CMD 0x06 history replay + 0x21 time sync + 0x20 log info
   byId.get('btnConnect').click();
   await new Promise((r) => setTimeout(r, 40));
   assert.strictEqual(requestedFilters.filters[0].services[0], 'f0debc9a-7856-3412-7856-341278560000');
@@ -186,11 +186,51 @@ vm.runInNewContext(jsSrc, sandbox);
   assert(byId.get('stRssiTrainer').textContent.includes('-55 dBm'));
   assert.strictEqual(byId.get('ssRtt').textContent, '240 ms');
   assert.deepStrictEqual(writtenCmds[0], [0x06]);
+  assert.strictEqual(writtenCmds[1][0], 0x21);
+  assert.strictEqual(writtenCmds[1].length, 5);
+  assert.deepStrictEqual(writtenCmds[2], [0x20]);
+
+  // 1b. Emit Flash log info response & chunked binary dump over ADMIN_LOG
+  const infoRsp = new Uint8Array(15);
+  const infoDv = new DataView(infoRsp.buffer);
+  infoDv.setUint8(0, 0x80); infoDv.setUint8(1, 0x20); infoDv.setUint8(2, 0);
+  infoDv.setUint16(3, 5, true); infoDv.setUint16(5, 512, true);
+  infoDv.setUint32(7, 19200, true); infoDv.setUint32(11, 3, true);
+  emitNotify('f0debc9a-7856-3412-7856-341278560003', infoRsp);
+  assert(byId.get('flashLogMeta').textContent.includes('boot #3'));
+
+  byId.get('selFlashScope').value = '0';
+  byId.get('btnFlashDump').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(writtenCmds[3], [0x22, 0]);
+  const smPayload = new Uint8Array(20);
+  smPayload[0] = 0x01; smPayload[1] = 18;
+  const smDv = new DataView(smPayload.buffer, 2, 18);
+  smDv.setUint32(0, 42, true); smDv.setUint16(4, 3000, true); smDv.setUint16(6, 180, true);
+  smDv.setInt16(8, 190, true); smDv.setInt16(10, 195, true); smDv.setUint16(12, 200, true);
+  smDv.setInt16(14, 0, true); smDv.setUint8(16, 144); smDv.setUint8(17, 0x0F);
+  const hdrPkt = new Uint8Array(14);
+  const hdrDv = new DataView(hdrPkt.buffer);
+  hdrDv.setUint8(0, 0xFF); hdrDv.setUint8(1, 0x01);
+  hdrDv.setUint32(2, smPayload.length, true); hdrDv.setUint32(6, 1, true); hdrDv.setUint32(10, 3, true);
+  emitNotify('f0debc9a-7856-3412-7856-341278560004', hdrPkt);
+  const dataPkt = new Uint8Array(4 + smPayload.length);
+  dataPkt[0] = 0xFF; dataPkt[1] = 0x02;
+  dataPkt.set(smPayload, 4);
+  emitNotify('f0debc9a-7856-3412-7856-341278560004', dataPkt);
+  const endPkt = new Uint8Array(10);
+  const endDv = new DataView(endPkt.buffer);
+  endDv.setUint8(0, 0xFF); endDv.setUint8(1, 0x03);
+  endDv.setUint32(2, smPayload.length, true);
+  endDv.setUint32(6, proto.crc32(smPayload), true);
+  emitNotify('f0debc9a-7856-3412-7856-341278560004', endPkt);
+  assert(byId.get('flashLogMeta').textContent.includes('1 秒采样'));
+  assert.strictEqual(byId.get('btnFlashSaveCsv').disabled, false);
 
   // 2. Trigger BLE scan (CMD 0x07) and emit discovered FTMS device over ADMIN_LOG
   byId.get('btnScanBle').click();
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepStrictEqual(writtenCmds[1], [0x07]);
+  assert.deepStrictEqual(writtenCmds[4], [0x07]);
   emitNotify('f0debc9a-7856-3412-7856-341278560004', new TextEncoder().encode('SCAN -54 1 Think XX01-1004014'));
   assert.strictEqual(byId.get('scanList').childElementCount, 1);
 
@@ -198,10 +238,10 @@ vm.runInNewContext(jsSrc, sandbox);
   byId.get('inManErg').value = '210';
   byId.get('btnSendErg').click();
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepStrictEqual(writtenCmds[2], [0x11, 210, 0]);
+  assert.deepStrictEqual(writtenCmds[5], [0x11, 210, 0]);
   byId.get('btnEmergencyStop').click();
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepStrictEqual(writtenCmds[3], [0x1F]);
+  assert.deepStrictEqual(writtenCmds[6], [0x1F]);
 
   // 4. Toggle HUD fullscreen mode
   byId.get('btnHudMode').click();
@@ -223,9 +263,9 @@ vm.runInNewContext(jsSrc, sandbox);
   // 6. Reset firmware counters button sends CMD 0x08
   byId.get('btnResetCounters').click();
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepStrictEqual(writtenCmds[4], [0x08]);
+  assert.deepStrictEqual(writtenCmds[7], [0x08]);
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, CMD 0x06/0x07/0x08/0x11/0x1F, SCAN, HUD, Zones, TSS)');
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, Flash log dump, CMD 0x06/0x07/0x08/0x11/0x1F/0x20/0x21/0x22, SCAN, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

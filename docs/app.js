@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.6)
+/* XX PRO Web Bluetooth PWA Console (v3.7)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -17,6 +17,9 @@ const CFG_LEN = 76;
 const SYS_FLAG_AUTO_RECONNECT = 0x01;
 const SYS_FLAG_MERGE_DUPS     = 0x02;
 const SYS_FLAG_PERSIST_SIM    = 0x04;
+const SYS_FLAG_EXPOSE_HRS     = 0x08;
+const SYS_FLAG_EP0_DISABLE    = 0x10;
+const SYS_FLAG_EP1_DISABLE    = 0x20;
 
 const SIM_FLAG_JITTER         = 0x01;
 const SIM_FLAG_AUTO_SPEED     = 0x02;
@@ -310,6 +313,21 @@ function parseZwoXml(xmlText, ftp) {
   return { name: nameM ? nameM[1].trim() : 'ZWO 课表', steps };
 }
 
+function wildcardMatch(pattern, text) {
+  const pat = String(pattern || '').trim().toLowerCase();
+  if (!pat) return true;
+  const txt = String(text || '').toLowerCase();
+  let p = 0, t = 0, star = -1, match = 0;
+  while (t < txt.length) {
+    if (pat[p] === '*') { star = p++; match = t; }
+    else if (pat[p] === '?' || pat[p] === txt[t]) { p++; t++; }
+    else if (star !== -1) { p = star + 1; t = ++match; }
+    else return false;
+  }
+  while (pat[p] === '*') p++;
+  return p === pat.length;
+}
+
 function parseScanLine(text) {
   const m = /^SCAN\s+(-?\d+)\s+([01])\s+(.+)$/.exec(String(text || '').trim());
   if (!m) return null;
@@ -494,13 +512,144 @@ ${ptsXml}
   };
 }
 
+// ---------- Onboard Flash Log (B1 Binary Ring Format) ----------
+function crc32(u8) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < u8.length; i++) {
+    c ^= u8[i];
+    for (let b = 0; b < 8; b++) {
+      c = (c >>> 1) ^ ((c & 1) ? 0xEDB88320 : 0);
+    }
+  }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function decodeFlashLogInfo(dv) {
+  if (!dv || dv.byteLength < 15) return null;
+  return {
+    ok: dv.getUint8(2) === 0,
+    usedSectors: dv.getUint16(3, true),
+    totalSectors: dv.getUint16(5, true),
+    usedBytes: dv.getUint32(7, true),
+    bootId: dv.getUint32(11, true)
+  };
+}
+
+function decodeFlashLogRecords(u8) {
+  const bytes = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder();
+  const modeNames = ['-', 'ERG', 'SIM', 'RES'];
+  const chipNames = ['UNK', 'ESP32-S3', 'ESP32-C3'];
+  const events = [];
+  const samples = [];
+  let anchor = null;
+  let boot = null;
+  let badRecords = 0;
+  let pos = 0;
+
+  function wallIso(upS) {
+    if (!anchor) return '';
+    const ms = anchor.unixMs + (upS - anchor.upS) * 1000;
+    return new Date(ms).toISOString();
+  }
+
+  while (pos + 2 <= bytes.length) {
+    const rtype = bytes[pos];
+    const plen = bytes[pos + 1];
+    pos += 2;
+    if (pos + plen > bytes.length) {
+      badRecords++;
+      break;
+    }
+    const base = pos;
+    pos += plen;
+
+    if (rtype === 0x04 && plen >= 8) {
+      const upS = dv.getUint32(base, true);
+      const rst = dv.getUint8(base + 4);
+      const fwMaj = dv.getUint8(base + 5);
+      const fwMin = dv.getUint8(base + 6);
+      const chip = dv.getUint8(base + 7);
+      boot = { uptimeS: upS, resetReason: rst, fw: `v${fwMaj}.${fwMin}`, chip: chipNames[chip] || String(chip) };
+      events.push({ uptimeS: upS, iso: wallIso(upS), kind: 'BOOT', text: `rst=${rst} fw=v${fwMaj}.${fwMin} chip=${boot.chip}` });
+    } else if (rtype === 0x03 && plen >= 12) {
+      const upS = dv.getUint32(base, true);
+      const lo = dv.getUint32(base + 4, true);
+      const hi = dv.getUint32(base + 8, true);
+      const unixMs = hi * 4294967296 + lo;
+      anchor = { upS, unixMs };
+      events.push({ uptimeS: upS, iso: wallIso(upS), kind: 'TIME', text: `sync unix_ms=${unixMs}` });
+    } else if (rtype === 0x02 && plen > 4) {
+      const upS = dv.getUint32(base, true);
+      const text = dec.decode(bytes.subarray(base + 4, base + plen));
+      events.push({ uptimeS: upS, iso: wallIso(upS), kind: 'EVENT', text });
+    } else if (rtype === 0x01 && plen >= 18) {
+      const upS = dv.getUint32(base, true);
+      const speed100 = dv.getUint16(base + 4, true);
+      const rpm2 = dv.getUint16(base + 6, true);
+      const rawW = dv.getInt16(base + 8, true);
+      const outW = dv.getInt16(base + 10, true);
+      const tgtW = dv.getUint16(base + 12, true);
+      const grade100 = dv.getInt16(base + 14, true);
+      const hr = dv.getUint8(base + 16);
+      const flags = dv.getUint8(base + 17);
+      const modeCode = (flags >> 3) & 0x07;
+      samples.push({
+        uptimeS: upS,
+        iso: wallIso(upS),
+        live: flags & 0x01,
+        ep0Sub: (flags >> 1) & 0x01,
+        ep1Sub: (flags >> 2) & 0x01,
+        mode: modeNames[modeCode] || String(modeCode),
+        stale: (flags >> 6) & 0x01,
+        webManual: (flags >> 7) & 0x01,
+        rawW,
+        outW,
+        rpm: Number((rpm2 * 0.5).toFixed(1)),
+        speedKmh: Number((speed100 * 0.01).toFixed(2)),
+        hrBpm: hr,
+        targetW: tgtW,
+        gradePct: Number((grade100 * 0.01).toFixed(2))
+      });
+    } else {
+      badRecords++;
+    }
+  }
+
+  const avgW = samples.length ? Number((samples.reduce((a, s) => a + s.outW, 0) / samples.length).toFixed(1)) : 0;
+  const maxW = samples.reduce((m, s) => (s.outW > m ? s.outW : m), 0);
+  return { boot, events, samples, badRecords, avgW, maxW };
+}
+
+function flashRecordsToCsv(decoded) {
+  const lines = ['uptime_s,iso,raw_w,out_w,rpm,speed_kmh,hr_bpm,mode,target_w,grade_pct,live,ep0_sub,ep1_sub,stale,web_manual'];
+  for (const s of (decoded && decoded.samples) || []) {
+    lines.push([
+      s.uptimeS, s.iso, s.rawW, s.outW, s.rpm, s.speedKmh, s.hrBpm,
+      s.mode, s.targetW, s.gradePct, s.live, s.ep0Sub, s.ep1Sub, s.stale, s.webManual
+    ].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+
+function flashRecordsToText(decoded) {
+  const lines = [];
+  for (const ev of (decoded && decoded.events) || []) {
+    const ts = ev.iso || `+${ev.uptimeS}s`;
+    lines.push(`[${ts}] [${ev.uptimeS}s] ${ev.kind}: ${ev.text}`);
+  }
+  return lines.join('\n') + '\n';
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     STATE_MIN_LEN, STATE_LEN, CFG_LEN,
     decodeState, decodeConfig, encodeConfig, defaultConfig,
     createSerialQueue, formatRssiText, formatCsvRow,
     parseWorkoutPlan, calcWorkoutMetrics, getPowerZone, parseZwoXml,
-    parseScanLine, buildAcceptanceMarkdown, createSessionTracker
+    parseScanLine, wildcardMatch, buildAcceptanceMarkdown, createSessionTracker,
+    crc32, decodeFlashLogInfo, decodeFlashLogRecords, flashRecordsToCsv, flashRecordsToText
   };
 }
 
@@ -524,6 +673,9 @@ if (typeof document !== 'undefined') {
   let wkTimer = null;
   let logPaused = false;
   let prevWebManual = false;
+  let flashDump = null;
+  let flashDecoded = null;
+  let flashInfo = null;
 
   let cfg = defaultConfig();
   let lastState = null;
@@ -631,7 +783,14 @@ if (typeof document !== 'undefined') {
     const box = $('scanList');
     if (!box) return;
     box.innerHTML = '';
-    for (const dev of scannedDevices) {
+    const pat = ($('inScanFilter') && $('inScanFilter').value) || '';
+    const ftmsOnly = $('chkScanFtmsOnly') ? $('chkScanFtmsOnly').checked : false;
+    const list = scannedDevices.filter((dev) => {
+      if (ftmsOnly && !dev.hasFtms) return false;
+      if (!wildcardMatch(pat, dev.name)) return false;
+      return true;
+    });
+    for (const dev of list) {
       const row = document.createElement('div');
       row.className = 'scan-item';
       const left = document.createElement('div');
@@ -753,6 +912,7 @@ if (typeof document !== 'undefined') {
       builtin: true,
       patch: {
         ctrlMode: 0, simMode: 2, simScope: 3,
+        sysFlags: SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_EXPOSE_HRS,
         simFlags: SIM_FLAG_JITTER | SIM_FLAG_AUTO_SPEED | SIM_FLAG_OFFLINE_ALLOW,
         synthPowerW: 180, synthCadenceRpm: 88, synthHrBpm: 142
       }
@@ -1002,9 +1162,13 @@ if (typeof document !== 'undefined') {
     $('stRssiEps').textContent = `${ep0R} / ${ep1R} dBm`;
 
     const clients = (st.ep0Conn ? 1 : 0) + (st.ep1Conn ? 1 : 0);
+    const ep0Off = !!(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
+    const ep1Off = !!(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
+    const hrsOn = !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS);
     $('stClients').textContent = `${clients} 个骑行 App + 控制台`;
-    $('stEp0').textContent = st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接';
-    $('stEp1').textContent = st.ep1Conn ? (st.ep1Sub ? '已订阅数据' : '已连接') : '未连接';
+    $('stEp0').textContent = ep0Off ? '已停用' : (st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接');
+    $('stEp1').textContent = ep1Off ? '已停用' : (st.ep1Conn ? (st.ep1Sub ? '已订阅数据' : '已连接') : '未连接');
+    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已暴露' : '已隐藏';
     $('stOwner').textContent = OWNER_NAMES[st.ctrlOwner] || '无';
     $('stGranted').textContent = st.granted ? '是' : '否';
 
@@ -1080,6 +1244,14 @@ if (typeof document !== 'undefined') {
     $('chkAutoReconn').checked = !!(cfg.sysFlags & SYS_FLAG_AUTO_RECONNECT);
     $('chkMergeDups').checked = !!(cfg.sysFlags & SYS_FLAG_MERGE_DUPS);
     $('chkPersistSim').checked = !!(cfg.sysFlags & SYS_FLAG_PERSIST_SIM);
+    $('chkExposeHrs').checked = !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS);
+    $('chkEp0Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
+    $('chkEp1Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
+    if ($('stHrsCfg')) $('stHrsCfg').textContent = (cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) ? '已暴露' : '已隐藏';
+    if ($('ep0EffName')) {
+      const hasWc = cfg.trainerName.includes('*') || cfg.trainerName.includes('?');
+      $('ep0EffName').textContent = hasWc ? `自动镜像 (${cfg.trainerName})` : cfg.trainerName;
+    }
 
     $('chkScope0').checked = !!(cfg.simScope & 0x01);
     $('chkScope1').checked = !!(cfg.simScope & 0x02);
@@ -1126,7 +1298,10 @@ if (typeof document !== 'undefined') {
     cfg.sysFlags =
       ($('chkAutoReconn').checked ? SYS_FLAG_AUTO_RECONNECT : 0) |
       ($('chkMergeDups').checked ? SYS_FLAG_MERGE_DUPS : 0) |
-      ($('chkPersistSim').checked ? SYS_FLAG_PERSIST_SIM : 0);
+      ($('chkPersistSim').checked ? SYS_FLAG_PERSIST_SIM : 0) |
+      ($('chkExposeHrs').checked ? SYS_FLAG_EXPOSE_HRS : 0) |
+      ($('chkEp0Enable').checked ? 0 : SYS_FLAG_EP0_DISABLE) |
+      ($('chkEp1Enable').checked ? 0 : SYS_FLAG_EP1_DISABLE);
 
     cfg.simScope = ($('chkScope0').checked ? 1 : 0) | ($('chkScope1').checked ? 2 : 0);
     cfg.synthPowerW = Number($('inSynthW').value);
@@ -1219,8 +1394,39 @@ if (typeof document !== 'undefined') {
         renderConfigToUI();
         appendLog(`MANUAL SIM grade=${(g / 100).toFixed(2)}%`);
       } else if (cmd === 0x06) {
-        appendLog('HIST [0s] BOOT v3.6.0 rst=1');
+        appendLog('HIST [0s] BOOT v3.7.0 rst=1');
         appendLog('HIST [12s] LIVE FTMS caps=2008 lo=0 hi=1500');
+      } else if (cmd === 0x20) {
+        renderFlashLogInfo({ ok: true, usedSectors: 12, totalSectors: 512, usedBytes: 48200, bootId: 7 });
+      } else if (cmd === 0x21) {
+        appendLog('INFO time synced (demo)');
+      } else if (cmd === 0x22) {
+        const samples = [];
+        const baseMs = Date.now() - 30000;
+        for (let i = 0; i < 30; i++) {
+          samples.push({
+            uptimeS: i + 1, iso: new Date(baseMs + i * 1000).toISOString(),
+            live: 1, ep0Sub: 1, ep1Sub: 1, mode: 'ERG', stale: 0, webManual: 0,
+            rawW: 180 + (i % 5) * 4, outW: 180 + (i % 5) * 4, rpm: 88, speedKmh: 33.2,
+            hrBpm: 146, targetW: 185, gradePct: 0
+          });
+        }
+        flashDecoded = {
+          boot: { uptimeS: 0, resetReason: 1, fw: 'v3.7', chip: 'ESP32-C3' },
+          events: [{ uptimeS: 0, iso: new Date(baseMs).toISOString(), kind: 'BOOT', text: 'rst=1 fw=v3.7 chip=ESP32-C3 (demo)' }],
+          samples, badRecords: 0, avgW: 188, maxW: 196
+        };
+        $('flashLogBar').style.width = '100%';
+        $('flashLogMeta').textContent = `演示拉取完成：${samples.length} 秒采样 / 1 条事件（平均 188 W）`;
+        $('btnFlashSaveCsv').disabled = false;
+        $('btnFlashSaveTxt').disabled = false;
+      } else if (cmd === 0x23) {
+        $('btnFlashAbort').disabled = true;
+      } else if (cmd === 0x24) {
+        renderFlashLogInfo({ ok: true, usedSectors: 0, totalSectors: 512, usedBytes: 0, bootId: 7 });
+        flashDecoded = null;
+        $('btnFlashSaveCsv').disabled = true;
+        $('btnFlashSaveTxt').disabled = true;
       } else if (cmd === 0x08) {
         demoState.rxFrames = demoState.txEp0 = demoState.txEp1 = 0;
         demoState.ok = demoState.req = demoState.btnEvents = 0;
@@ -1334,6 +1540,68 @@ if (typeof document !== 'undefined') {
     }, 1000);
   }
 
+  function renderFlashLogInfo(info) {
+    flashInfo = info;
+    if (!info || !info.ok) {
+      $('flashLogMeta').textContent = '当前固件未启用板载 Flash 日志分区（ESP32-S3 或旧版固件）。';
+      $('flashLogBar').style.width = '0%';
+      return;
+    }
+    const kb = (info.usedBytes / 1024).toFixed(1);
+    const totalKb = (info.totalSectors * 4096 / 1024).toFixed(0);
+    const pct = info.totalSectors ? Math.min(100, Math.round(info.usedSectors * 100 / info.totalSectors)) : 0;
+    $('flashLogMeta').textContent = `已用 ${kb} KB / ${totalKb} KB (${info.usedSectors}/${info.totalSectors} 扇区, ${pct}%) · boot #${info.bootId}`;
+    $('flashLogBar').style.width = `${pct}%`;
+  }
+
+  function handleFlashLogPacket(dv) {
+    const kind = dv.getUint8(1);
+    if (kind === 0x01 && dv.byteLength >= 14) {
+      const totalBytes = dv.getUint32(2, true);
+      const totalChunks = dv.getUint32(6, true);
+      const bootId = dv.getUint32(10, true);
+      flashDump = { totalBytes, totalChunks, bootId, received: 0, chunks: [] };
+      $('btnFlashAbort').disabled = false;
+      $('btnFlashSaveCsv').disabled = true;
+      $('btnFlashSaveTxt').disabled = true;
+      $('flashLogBar').style.width = '0%';
+      $('flashLogMeta').textContent = `正在拉取 boot #${bootId} 日志：0 / ${(totalBytes / 1024).toFixed(1)} KB (0%)`;
+    } else if (kind === 0x02 && dv.byteLength >= 4 && flashDump) {
+      const payload = new Uint8Array(dv.buffer, dv.byteOffset + 4, dv.byteLength - 4);
+      const copy = new Uint8Array(payload.length);
+      copy.set(payload);
+      flashDump.chunks.push(copy);
+      flashDump.received += copy.length;
+      const pct = flashDump.totalBytes ? Math.min(100, Math.round(flashDump.received * 100 / flashDump.totalBytes)) : 100;
+      $('flashLogBar').style.width = `${pct}%`;
+      $('flashLogMeta').textContent = `正在拉取：${(flashDump.received / 1024).toFixed(1)} / ${(flashDump.totalBytes / 1024).toFixed(1)} KB (${pct}%)`;
+    } else if (kind === 0x03 && dv.byteLength >= 10 && flashDump) {
+      const expBytes = dv.getUint32(2, true);
+      const expCrc = dv.getUint32(6, true);
+      const merged = new Uint8Array(flashDump.received);
+      let off = 0;
+      for (const ch of flashDump.chunks) {
+        merged.set(ch, off);
+        off += ch.length;
+      }
+      const actCrc = crc32(merged);
+      $('btnFlashAbort').disabled = true;
+      if (merged.length !== expBytes || actCrc !== expCrc) {
+        $('flashLogMeta').textContent = `校验失败：收到 ${merged.length}B (预期 ${expBytes}B), CRC ${actCrc.toString(16)} != ${expCrc.toString(16)}`;
+        toast('板载日志校验失败，请重试');
+        flashDump = null;
+        return;
+      }
+      flashDecoded = decodeFlashLogRecords(merged);
+      $('flashLogBar').style.width = '100%';
+      $('flashLogMeta').textContent = `拉取完成：${(merged.length / 1024).toFixed(1)} KB · ${flashDecoded.samples.length} 秒采样 / ${flashDecoded.events.length} 条事件 · 均功 ${flashDecoded.avgW} W / 最大 ${flashDecoded.maxW} W`;
+      $('btnFlashSaveCsv').disabled = flashDecoded.samples.length === 0;
+      $('btnFlashSaveTxt').disabled = flashDecoded.events.length === 0;
+      toast(`已拉取 ${flashDecoded.samples.length} 秒骑行日志`);
+      flashDump = null;
+    }
+  }
+
   async function attachGatt(dev) {
     setConnBadge('warn', '连接中...');
     const server = await dev.gatt.connect();
@@ -1362,14 +1630,31 @@ if (typeof document !== 'undefined') {
       const dv = ev.target.value;
       if (dv.byteLength >= 3) {
         const c = dv.getUint8(1), rc = dv.getUint8(2);
-        if (c !== 0x10) appendLog(`ACK cmd=0x${c.toString(16)} rc=${rc}`);
+        if (c === 0x20 && dv.byteLength >= 15) {
+          renderFlashLogInfo(decodeFlashLogInfo(dv));
+          return;
+        }
+        if (c === 0x24 && rc === 0) {
+          flashDecoded = null;
+          $('btnFlashSaveCsv').disabled = true;
+          $('btnFlashSaveTxt').disabled = true;
+          toast('板载日志清空指令已提交');
+          setTimeout(() => sendCmd([0x20]), 1200);
+          return;
+        }
+        if (c !== 0x10 && c !== 0x21) appendLog(`ACK cmd=0x${c.toString(16)} rc=${rc}`);
         if (c === 0x02 && rc === 0) refreshConfigFromDevice();
       }
     });
     await enqueueGatt(() => chars.cmd.startNotifications());
 
     chars.log.addEventListener('characteristicvaluechanged', (ev) => {
-      const line = new TextDecoder().decode(ev.target.value);
+      const dv = ev.target.value;
+      if (dv && dv.byteLength >= 2 && dv.getUint8(0) === 0xFF) {
+        handleFlashLogPacket(dv);
+        return;
+      }
+      const line = new TextDecoder().decode(dv);
       appendLog(line);
     });
     await enqueueGatt(() => chars.log.startNotifications());
@@ -1380,6 +1665,9 @@ if (typeof document !== 'undefined') {
     appendLog(`LINK connected to ${dev.name || 'XXPRO-CFG'}`);
     startHeartbeat();
     await sendCmd([0x06]);
+    const unixS = Math.floor(Date.now() / 1000) >>> 0;
+    await sendCmd([0x21, unixS & 0xff, (unixS >>> 8) & 0xff, (unixS >>> 16) & 0xff, (unixS >>> 24) & 0xff]);
+    await sendCmd([0x20]);
   }
 
   async function connectBLE() {
@@ -1483,7 +1771,7 @@ if (typeof document !== 'undefined') {
         queueLen: 0, disconnects: 0, freeHeap: 164800, minHeap: 149200,
         trainerLo: 0, trainerHi: 1500,
         trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
-        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 6,
+        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 7,
         lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents
       });
     }, 500);
@@ -1717,7 +2005,16 @@ if (typeof document !== 'undefined') {
   $('btnApplyPolicy').addEventListener('click', () => writeConfig());
   $('btnApplyPolicy2').addEventListener('click', () => writeConfig());
   $('btnApplySim').addEventListener('click', () => writeConfig());
+  $('btnApplyUp').addEventListener('click', () => writeConfig());
+  $('btnApplyDown').addEventListener('click', () => writeConfig());
   $('btnApplyDev').addEventListener('click', () => writeConfig());
+  $('inScanFilter').addEventListener('input', renderScanList);
+  $('chkScanFtmsOnly').addEventListener('change', renderScanList);
+  $('inTrainerName').addEventListener('input', (e) => {
+    const v = e.target.value.trim() || 'Think XX01-1004014';
+    const hasWc = v.includes('*') || v.includes('?');
+    if ($('ep0EffName')) $('ep0EffName').textContent = hasWc ? `自动镜像 (${v})` : v;
+  });
   $('btnSaveNvsPolicy').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
   $('btnSaveNvs').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
   $('btnResetEps').addEventListener('click', () => sendCmd([0x04], '已断开下游 App 以刷新权限'));
@@ -1885,6 +2182,36 @@ if (typeof document !== 'undefined') {
   });
 
   $('btnReplayLog').addEventListener('click', () => sendCmd([0x06], '正在拉取板卡历史日志'));
+  $('btnFlashInfo').addEventListener('click', () => sendCmd([0x20], '已请求刷新板载日志状态'));
+  $('btnFlashDump').addEventListener('click', () => {
+    const val = $('selFlashScope').value;
+    if (val === '0') sendCmd([0x22, 0], '正在拉取最近一次日志...');
+    else if (val === 'all') sendCmd([0x22, 1], '正在拉取全部板载日志...');
+    else {
+      const m = Math.max(1, Math.min(10080, Number(val) || 60));
+      sendCmd([0x22, 2, m & 0xff, (m >> 8) & 0xff], `正在拉取最近 ${m} 分钟日志...`);
+    }
+  });
+  $('btnFlashAbort').addEventListener('click', () => {
+    flashDump = null;
+    $('btnFlashAbort').disabled = true;
+    sendCmd([0x23], '已取消拉取');
+  });
+  $('btnFlashSaveCsv').addEventListener('click', () => {
+    if (!flashDecoded) return;
+    downloadFile(`xxpro-flash-ride-${Date.now()}.csv`, '\ufeff' + flashRecordsToCsv(flashDecoded), 'text/csv;charset=utf-8');
+    toast('已下载骑行 CSV');
+  });
+  $('btnFlashSaveTxt').addEventListener('click', () => {
+    if (!flashDecoded) return;
+    downloadFile(`xxpro-flash-events-${Date.now()}.txt`, flashRecordsToText(flashDecoded), 'text/plain;charset=utf-8');
+    toast('已下载事件日志');
+  });
+  $('btnFlashClear').addEventListener('click', () => {
+    if (confirm('确认清空板载 2 MB Flash 日志分区？此操作不可恢复。')) {
+      sendCmd([0x24], '正在清空板载日志...');
+    }
+  });
   $('btnScanBle').addEventListener('click', () => {
     scannedDevices.length = 0;
     renderScanList();
