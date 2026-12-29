@@ -98,7 +98,43 @@ assert.strictEqual(st68.ep0Rssi, -71);
 assert.strictEqual(st68.ep1Rssi, -86);
 assert.strictEqual(st68.fwMinor, 2);
 
-// 5. RSSI & CSV formatting
+const buf72 = new ArrayBuffer(72);
+new Uint8Array(buf72).set(new Uint8Array(buf68));
+const dv72 = new DataView(buf72);
+dv72.setUint8(3, 0xff); // cpsSub bit 7
+dv72.setUint8(67, 3);
+dv72.setUint16(68, 285, true); // RTT 285ms
+dv72.setUint8(70, 6); // Task WDT reset
+dv72.setUint8(71, 4); // 4 button events
+const st72 = app.decodeState(dv72);
+assert.strictEqual(st72.cpsSub, true);
+assert.strictEqual(st72.fwMinor, 3);
+assert.strictEqual(st72.lastCtrlRttMs, 285);
+assert.strictEqual(st72.resetReason, 6);
+assert.strictEqual(st72.btnEvents, 4);
+
+// 5. Workout plan parser & Ride Session NP/kJ/distance tracker
+const wk = app.parseWorkoutPlan('100 20, 180x30; 240*15\n9999 2');
+assert.strictEqual(wk.length, 4);
+assert.deepStrictEqual(wk[0], { watts: 100, sec: 20 });
+assert.deepStrictEqual(wk[1], { watts: 180, sec: 30 });
+assert.deepStrictEqual(wk[3], { watts: 2000, sec: 5 });
+
+const sess = app.createSessionTracker();
+sess.setActive(true);
+for (let s = 0; s <= 60; s++) {
+  sess.push({ outWatts: 200, outRpm2: 180, outSpeed100: 3600 }, 100000 + s * 1000);
+}
+const snap = sess.snapshot();
+assert.strictEqual(snap.elapsedS, 60);
+assert.strictEqual(snap.avgW, 200);
+assert.strictEqual(snap.maxW, 200);
+assert.strictEqual(snap.np, 200);
+assert(Math.abs(snap.workKj - 12.0) < 0.01);
+assert.strictEqual(snap.avgCad, 90);
+assert(Math.abs(snap.distKm - 0.60) < 0.01);
+
+// 6. RSSI & CSV formatting
 assert.strictEqual(app.formatRssiText(-127).text, '—');
 assert.strictEqual(app.formatRssiText(-57).cls, 'rssi-good');
 assert.strictEqual(app.formatRssiText(-72).cls, 'rssi-mid');

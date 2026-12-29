@@ -4,6 +4,7 @@
 #include "nvs.h"
 #include "esp_mac.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
@@ -24,16 +25,24 @@
     BLE_UUID128_DECLARE((tail), 0x00, 0x56, 0x78, 0x12, 0x34, 0x56, 0x78, \
                         0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0)
 
+#if CONFIG_IDF_TARGET_ESP32S3
+#define BOOT_BTN_PIN GPIO_NUM_0
+#elif CONFIG_IDF_TARGET_ESP32C3
+#define BOOT_BTN_PIN GPIO_NUM_9
+#else
+#define BOOT_BTN_PIN -1
+#endif
+
 policy_t policy;
 xxpro_config_t cfg;
 
 static struct ble_npl_callout timer;
-static uint16_t data_h, status_h, ctrl_h, hr_h;
+static uint16_t data_h, status_h, ctrl_h, hr_h, cps_h;
 static uint16_t admin_state_h, admin_cfg_h, admin_cmd_h, admin_log_h;
 
 static struct endpoint_state {
     uint16_t conn;
-    bool configured, notify, status, indicate, hr_notify;
+    bool configured, notify, status, indicate, hr_notify, cps_notify;
     bool admin_state, admin_cmd, admin_log;
     ble_addr_t addr;
 } ep[3];
@@ -43,6 +52,10 @@ static bool web_manual_active;
 static int64_t admin_hb_ms;
 static int64_t reboot_at_ms;
 static uint32_t sim_seq;
+static uint8_t boot_reset_reason;
+static uint8_t btn_event_count;
+static button_state_t boot_btn;
+static cps_state_t cps_state;
 
 #define LOG_RING_CAP 24
 #define LOG_LINE_CAP 80
@@ -55,6 +68,7 @@ static struct command {
     uint8_t raw[7];
     uint8_t n;
     uint8_t src;
+    int64_t ts;
 } active, queue[10];
 static unsigned queued;
 static int64_t sent, indicating;
@@ -62,7 +76,7 @@ static int64_t sent, indicating;
 static struct {
     unsigned frames, tx[2], drops, requests, ok, errors, merged, disconnects;
     bike_sample_t raw, out;
-    unsigned mode, target, res_level;
+    unsigned mode, target, res_level, last_rtt_ms;
     int grade;
     int64_t last, next, last_warn;
 } stats;
@@ -201,6 +215,7 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     if (policy.capabilities & 0x2000u) f2 |= 0x10;
     if (policy.capabilities & 0x0004u) f2 |= 0x20;
     if ((ep[0].conn != NO_LINK && ep[0].hr_notify) || (ep[1].conn != NO_LINK && ep[1].hr_notify)) f2 |= 0x40;
+    if ((ep[0].conn != NO_LINK && ep[0].cps_notify) || (ep[1].conn != NO_LINK && ep[1].cps_notify)) f2 |= 0x80;
     out[3] = f2;
 
     put32(out + 4, (uint32_t)(now / 1000));
@@ -234,6 +249,9 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     out[65] = (uint8_t)cached_rssi[1];
     out[66] = (uint8_t)cached_rssi[2];
     out[67] = ADMIN_FW_MINOR;
+    put16(out + 68, (uint16_t)(stats.last_rtt_ms > 65535 ? 65535 : stats.last_rtt_ms));
+    out[70] = boot_reset_reason;
+    out[71] = btn_event_count;
 }
 
 static void admin_cmd_ack(uint8_t cmd, uint8_t rc) {
@@ -252,9 +270,16 @@ static void clear_control(void) {
 
 static bool enqueue_cmd(uint8_t src, const uint8_t *raw, uint8_t len) {
     if (!len || len > 7) return false;
+    int64_t now = millis();
     if ((cfg.sys_flags & SYS_FLAG_MERGE_DUPS) && (raw[0] == 5 || raw[0] == 17)) {
-        const struct command *last = queued ? &queue[queued - 1] : &active;
-        if (last->n == len && last->src == src && !memcmp(last->raw, raw, len)) {
+        if (!queued && active.n == len && active.src == src && !memcmp(active.raw, raw, len)) {
+            stats.merged++;
+            return true;
+        }
+        if (queued > 0 && queue[queued - 1].src == src && queue[queued - 1].raw[0] == raw[0]) {
+            memcpy(queue[queued - 1].raw, raw, len);
+            queue[queued - 1].n = len;
+            queue[queued - 1].ts = now;
             stats.merged++;
             return true;
         }
@@ -267,6 +292,7 @@ static bool enqueue_cmd(uint8_t src, const uint8_t *raw, uint8_t len) {
     memcpy(queue[queued].raw, raw, len);
     queue[queued].n = len;
     queue[queued].src = src;
+    queue[queued].ts = now;
     queued++;
     return true;
 }
@@ -446,6 +472,20 @@ static int ftms_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ct
 }
 
 static int hr_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
+    return BLE_ATT_ERR_READ_NOT_PERMITTED;
+}
+
+static int cps_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
+    if (ctx->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
+    if (uuid == 0x2a65) {
+        uint32_t feat = 0x00000008u; // Crank Revolution Data Supported
+        return os_mbuf_append(ctx->om, &feat, sizeof(feat)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+    }
+    if (uuid == 0x2a5d) {
+        uint8_t loc = 13; // Rear Hub
+        return os_mbuf_append(ctx->om, &loc, sizeof(loc)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+    }
     return BLE_ATT_ERR_READ_NOT_PERMITTED;
 }
 
@@ -632,6 +672,13 @@ static const struct ble_gatt_chr_def hrs_chars[] = {
     {0}
 };
 
+static const struct ble_gatt_chr_def cps_chars[] = {
+    CHR16(0x2a63, cps_access_cb, BLE_GATT_CHR_F_NOTIFY, &cps_h),
+    CHR16(0x2a65, cps_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    CHR16(0x2a5d, cps_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    {0}
+};
+
 static const struct ble_gatt_chr_def admin_chars[] = {
     { .uuid = ADMIN_UUID128(0x01), .access_cb = admin_access_cb,
       .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .val_handle = &admin_state_h },
@@ -646,6 +693,7 @@ static const struct ble_gatt_chr_def admin_chars[] = {
 
 static const struct ble_gatt_svc_def services[] = {
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1826), .characteristics = ftms_chars },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1818), .characteristics = cps_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180d), .characteristics = hrs_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = ADMIN_UUID128(0x00), .characteristics = admin_chars },
     {0}
@@ -660,7 +708,7 @@ static void bind_link(int i, uint16_t c) {
         return;
     }
     ep[i].conn = c;
-    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].hr_notify = false;
+    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].hr_notify = ep[i].cps_notify = false;
     ep[i].admin_state = ep[i].admin_cmd = ep[i].admin_log = false;
     if (i == ADMIN) admin_hb_ms = millis();
     bridge_log("LINK ep=%d h=%u", i, c);
@@ -697,7 +745,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         enum endpoint id = role(e->disconnect.conn.conn_handle);
         if (id == UNKNOWN) break;
         ep[id].conn = NO_LINK;
-        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].hr_notify = false;
+        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].hr_notify = ep[id].cps_notify = false;
         ep[id].admin_state = ep[id].admin_cmd = ep[id].admin_log = false;
         bridge_log("DISC ep=%d r=%d", id, e->disconnect.reason);
         if (id == CONTROL) {
@@ -720,6 +768,10 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         } else if (ah == status_h) ep[id].status = e->subscribe.cur_notify;
         else if (ah == ctrl_h) ep[id].indicate = e->subscribe.cur_indicate;
         else if (ah == hr_h) ep[id].hr_notify = e->subscribe.cur_notify;
+        else if (ah == cps_h) {
+            ep[id].cps_notify = e->subscribe.cur_notify;
+            bridge_log("SUB ep=%d cps=%d", id, ep[id].cps_notify);
+        }
         else if (ah == admin_state_h) ep[id].admin_state = e->subscribe.cur_notify;
         else if (ah == admin_cmd_h) ep[id].admin_cmd = e->subscribe.cur_notify;
         else if (ah == admin_log_h) ep[id].admin_log = e->subscribe.cur_notify;
@@ -730,8 +782,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
             role(e->notify_tx.conn_handle) == CONTROL && e->notify_tx.status) {
             if (e->notify_tx.status != BLE_HS_EDONE) {
                 stats.errors++;
-                bridge_log("ERR indication=%d", e->notify_tx.status);
-                if (trainer_is_live()) trainer_close();
+                bridge_log("WARN indication=%d", e->notify_tx.status);
             }
             indicating = 0;
         }
@@ -845,17 +896,19 @@ void bridge_reply(const uint8_t *raw, size_t n) {
     if (!online || !active.n || n != 3 || raw[0] != 128 || raw[1] != active.raw[0]) {
         stats.errors++;
         bridge_log("ERR unexpected reply");
-        if (trainer_is_live()) trainer_close();
+        active.n = 0;
         return;
     }
+    int64_t rtt = millis() - sent;
+    if (rtt >= 0 && rtt < 60000) stats.last_rtt_ms = (unsigned)rtt;
     uint8_t src = active.src;
     if (raw[2] == 1) {
         stats.ok++;
         record_accepted_mode(active.raw);
-        bridge_log("RX %02x%02x%02x ok", raw[0], raw[1], raw[2]);
+        bridge_log("RX %02x%02x%02x ok %ums", raw[0], raw[1], raw[2], stats.last_rtt_ms);
     } else {
         stats.errors++;
-        bridge_log("RX %02x%02x%02x rej", raw[0], raw[1], raw[2]);
+        bridge_log("RX %02x%02x%02x rej %ums", raw[0], raw[1], raw[2], stats.last_rtt_ms);
     }
     if (raw[1] == 0) policy.granted = (raw[2] == 1);
     if (raw[2] == 5 || (raw[1] == 1 && raw[2] == 1)) policy.granted = false;
@@ -906,13 +959,49 @@ static void update_light(void) {
 #endif
 }
 
+static void poll_boot_button(int64_t now) {
+#if BOOT_BTN_PIN >= 0
+    bool pressed = (gpio_get_level(BOOT_BTN_PIN) == 0);
+    button_event_t ev = button_step(&boot_btn, pressed, now);
+    if (ev == BTN_NONE) return;
+    btn_event_count++;
+    if (ev == BTN_SHORT) {
+        if (cfg.ctrl_mode == CTRL_MODE_LOCKED) cfg.ctrl_mode = CTRL_MODE_EP1;
+        else {
+            safety_unload_web_manual("btn lock", false);
+            cfg.ctrl_mode = CTRL_MODE_LOCKED;
+            clear_control();
+        }
+        led.color = (cfg.ctrl_mode == CTRL_MODE_LOCKED) ? YELLOW : WHITE;
+        led.pulse = now + 250;
+        bridge_log("BTN short -> mode=%u", cfg.ctrl_mode);
+    } else if (ev == BTN_DOUBLE) {
+        safety_unload_web_manual("BTN double unload", true);
+        if (trainer_is_live() || trainer_joining()) trainer_close();
+        else trainer_scan();
+        led.color = CYAN;
+        led.pulse = now + 350;
+        bridge_log("BTN double -> unload & rescan");
+    } else if (ev == BTN_LONG) {
+        config_erase_nvs();
+        config_defaults(&cfg);
+        bridge_log("BTN long 5s -> factory reset");
+        reboot_at_ms = now + 300;
+    }
+#else
+    (void)now;
+#endif
+}
+
 static void tick(struct ble_npl_event *event) {
+    esp_task_wdt_reset();
     int64_t now = millis();
     if (reboot_at_ms && now >= reboot_at_ms) {
         esp_restart();
         return;
     }
 
+    poll_boot_button(now);
     update_light();
 #ifndef CONFIG_XXPRO_RADIO_TEST
     trainer_tick();
@@ -946,15 +1035,28 @@ static void tick(struct ble_npl_event *event) {
         }
     }
 
-    // 1 Hz BLE Heart Rate Service (0x180D / 0x2A37) notification when HR > 0
-    static int64_t next_hr;
-    if (online && stats.out.hr_bpm > 0 && now >= next_hr) {
-        next_hr = now + 1000;
-        uint8_t hr_pkt[2] = { 0x00, stats.out.hr_bpm };
-        for (int i = 0; i < 2; i++) {
-            if (ep[i].conn != NO_LINK && ep[i].hr_notify) {
-                struct os_mbuf *m = ble_hs_mbuf_from_flat(hr_pkt, sizeof(hr_pkt));
-                if (m) ble_gatts_notify_custom(ep[i].conn, hr_h, m);
+    // 1 Hz BLE Heart Rate Service (0x180D) & Cycling Power Service (0x1818)
+    static int64_t next_1hz;
+    if (online && now >= next_1hz) {
+        next_1hz = now + 1000;
+        if (stats.out.hr_bpm > 0) {
+            uint8_t hr_pkt[2] = { 0x00, stats.out.hr_bpm };
+            for (int i = 0; i < 2; i++) {
+                if (ep[i].conn != NO_LINK && ep[i].hr_notify) {
+                    struct os_mbuf *m = ble_hs_mbuf_from_flat(hr_pkt, sizeof(hr_pkt));
+                    if (m) ble_gatts_notify_custom(ep[i].conn, hr_h, m);
+                }
+            }
+        }
+        bool any_cps = (ep[0].conn != NO_LINK && ep[0].cps_notify) || (ep[1].conn != NO_LINK && ep[1].cps_notify);
+        if (any_cps) {
+            uint8_t cps_pkt[8];
+            pack_cps_measurement(&cps_state, stats.out.watts, stats.out.rpm2, 1000, cps_pkt);
+            for (int i = 0; i < 2; i++) {
+                if (ep[i].conn != NO_LINK && ep[i].cps_notify) {
+                    struct os_mbuf *m = ble_hs_mbuf_from_flat(cps_pkt, sizeof(cps_pkt));
+                    if (m) ble_gatts_notify_custom(ep[i].conn, cps_h, m);
+                }
             }
         }
     }
@@ -1006,6 +1108,18 @@ static void tick(struct ble_npl_event *event) {
             active = queue[0];
             queued--;
             memmove(queue, queue + 1, queued * sizeof(queue[0]));
+
+            // Drop expired (>3s) ERG/SIM setpoint commands so stale targets never apply late
+            if ((active.raw[0] == 5 || active.raw[0] == 17) && active.ts && (now - active.ts > 3000)) {
+                stats.errors++;
+                bridge_log("EXPIRED op=%02x age=%ums", active.raw[0], (unsigned)(now - active.ts));
+                uint8_t reply[3] = { 128, active.raw[0], 4 };
+                uint8_t src = active.src;
+                active.n = 0;
+                if (src == CONTROL) respond_control_ep(reply);
+                ble_npl_callout_reset(&timer, ble_npl_time_ms_to_ticks32(40));
+                return;
+            }
 
             policy_t eff_pol = policy;
             if (!trainer_is_live() && offline_sim_enabled()) {
@@ -1100,11 +1214,14 @@ static void on_sync(void) {
 }
 
 static void host_task(void *arg) {
+    esp_task_wdt_add(NULL);
     nimble_port_run();
+    esp_task_wdt_delete(NULL);
     nimble_port_freertos_deinit();
 }
 
 void app_main(void) {
+    boot_reset_reason = (uint8_t)esp_reset_reason();
     esp_err_t nvs_rc = nvs_flash_init();
     if (nvs_rc == ESP_ERR_NVS_NO_FREE_PAGES || nvs_rc == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -1112,11 +1229,21 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(nvs_rc);
     config_load_nvs();
+#if BOOT_BTN_PIN >= 0
+    gpio_config_t btn_cfg = {
+        .pin_bit_mask = 1ULL << BOOT_BTN_PIN,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE
+    };
+    gpio_config(&btn_cfg);
+#endif
     light_init();
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    ESP_LOGI(TAG, "XXPRO v3.2.0 summary / 30s + WebBLE Admin");
+    bridge_log("BOOT v3.3.0 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

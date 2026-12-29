@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.2</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.3</small>
       </div>
     </div>
     <div class="top-actions">
@@ -63,7 +63,7 @@
           <div class="metric">
             <div class="label">心率 HR (bpm)</div>
             <div class="val" id="mOutHr">—</div>
-            <div class="sub">HRS 0x180D: <span id="mHrsSub">未订阅</span></div>
+            <div class="sub">HRS: <span id="mHrsSub">否</span> · CPS: <span id="mCpsSub">否</span></div>
           </div>
         </div>
       </div>
@@ -114,15 +114,36 @@
       </div>
 
       <div class="card">
+        <h2>
+          骑行会话统计与数据核对
+          <div class="btn-row">
+            <button id="btnSessToggle" class="btn primary sm">开始记录</button>
+            <button id="btnSessReset" class="btn sm">重置</button>
+          </div>
+        </h2>
+        <div class="stat-kv">
+          <div class="kv"><span>会话时长</span><b id="ssDur">00:00</b></div>
+          <div class="kv"><span>平均 / 最大功率</span><b id="ssPow">0 / 0 W</b></div>
+          <div class="kv"><span>标准化功率 NP</span><b id="ssNp">— W</b></div>
+          <div class="kv"><span>累计做功</span><b id="ssKj">0.0 kJ</b></div>
+          <div class="kv"><span>平均 / 最大踏频</span><b id="ssCad">0 / 0 rpm</b></div>
+          <div class="kv"><span>累计距离</span><b id="ssDist">0.00 km</b></div>
+          <div class="kv"><span>丢包率</span><b id="ssDropRate">0.00%</b></div>
+          <div class="kv"><span>控制 RTT 延迟</span><b id="ssRtt">— ms</b></div>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>系统健康与收发统计（同步串口 STAT）</h2>
         <div class="stat-kv">
           <div class="kv"><span>芯片 / 运行时长</span><b id="stUptime">—</b></div>
+          <div class="kv"><span>上次启动原因</span><b id="stReset">—</b></div>
           <div class="kv"><span>剩余堆 / 最低</span><b id="stHeap">—</b></div>
           <div class="kv"><span>接收帧 rx</span><b id="stRx">0</b></div>
           <div class="kv"><span>转发 tx0 / tx1</span><b id="stTx">0 / 0</b></div>
           <div class="kv"><span>指令 ok / req</span><b id="stOkReq">0 / 0</b></div>
           <div class="kv"><span>丢包 / 错误 / 合并</span><b id="stErrs">0 / 0 / 0</b></div>
-          <div class="kv"><span>队列 / 真机掉线</span><b id="stQLost">0 / 0</b></div>
+          <div class="kv"><span>队列 / 真机掉线 / 按键</span><b id="stQLost">0 / 0 / 0</b></div>
         </div>
       </div>
     </section>
@@ -387,6 +408,25 @@
         </div>
       </div>
 
+      <div class="card">
+        <h2>自定义 ERG 多段间歇训练（直控真机）</h2>
+        <p class="hint">格式为 <code>功率W 秒数s</code> 逗号分隔，例如 <code>100 20, 160 30, 220 30, 120 20</code>。运行时自动接管骑行台并按段下发 ERG。</p>
+        <div class="btn-row" style="margin-bottom:8px">
+          <button type="button" class="btn sm wk-preset" data-plan="100 20, 150 20, 200 20, 150 20, 100 20">热身阶梯 (100s)</button>
+          <button type="button" class="btn sm wk-preset" data-plan="120 30, 200 60, 120 30, 200 60, 100 30">甜区间歇 (3.5m)</button>
+          <button type="button" class="btn sm wk-preset" data-plan="110 20, 260 15, 110 25, 280 15, 100 20">短冲测试 (95s)</button>
+        </div>
+        <div class="field">
+          <input id="inWorkoutPlan" type="text" value="100 20, 150 20, 200 20, 150 20, 100 20">
+        </div>
+        <div id="wkStatus" class="ramp-status"></div>
+        <div class="progress-track"><div id="wkProgress" class="progress-fill"></div></div>
+        <div class="btn-row">
+          <button id="btnWkStart" class="btn primary">启动 ERG 间歇训练</button>
+          <button id="btnWkStop" class="btn danger" disabled>停止并卸阻</button>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <h2>基础阻力等级（0x04）</h2>
@@ -459,8 +499,16 @@
         <div class="btn-row">
           <button id="btnApplyDev" class="btn primary">应用到内存</button>
           <button id="btnSaveNvs" class="btn blue">持久化保存到 NVS</button>
+          <button id="btnExportCfg" class="btn">导出配置 JSON</button>
+          <button id="btnImportCfg" class="btn">导入配置 JSON</button>
+          <input id="inImportFile" type="file" accept=".json,application/json" style="display:none">
           <button id="btnFactoryReset" class="btn warn">恢复出厂默认</button>
           <button id="btnReboot" class="btn danger">重启 ESP32</button>
+        </div>
+        <div class="key-hints">
+          <div class="kv"><span>板载 BOOT 键 · 短按 1 次</span><b>切换可控 / 全只读锁定</b></div>
+          <div class="kv"><span>板载 BOOT 键 · 连续双击</span><b>紧急卸阻 + 重连真机</b></div>
+          <div class="kv"><span>板载 BOOT 键 · 长按 5 秒</span><b>清除 NVS 恢复出厂并重启</b></div>
         </div>
       </div>
     </section>

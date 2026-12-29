@@ -134,8 +134,45 @@ int main(void) {
     blob[0] = 99; // wrong protocol version
     assert(!config_decode(blob, &dec));
 
+    // 6. Physical BOOT button state machine (bounce, short, double, 5s long)
+    button_state_t btn = {0};
+    // Bounce (< 40ms) ignored
+    assert(button_step(&btn, true, 100) == BTN_NONE);
+    assert(button_step(&btn, false, 120) == BTN_NONE);
+    assert(button_step(&btn, false, 700) == BTN_NONE);
+    // Single short press -> fires after 450ms release window
+    assert(button_step(&btn, true, 1000) == BTN_NONE);
+    assert(button_step(&btn, false, 1120) == BTN_NONE);
+    assert(button_step(&btn, false, 1400) == BTN_NONE);
+    assert(button_step(&btn, false, 1580) == BTN_SHORT);
+    // Double click within 450ms -> fires immediately on 2nd release
+    assert(button_step(&btn, true, 2000) == BTN_NONE);
+    assert(button_step(&btn, false, 2080) == BTN_NONE);
+    assert(button_step(&btn, true, 2200) == BTN_NONE);
+    assert(button_step(&btn, false, 2280) == BTN_DOUBLE);
+    // 5s long press -> fires at +5000ms and does not fire again on release
+    assert(button_step(&btn, true, 5000) == BTN_NONE);
+    assert(button_step(&btn, true, 9999) == BTN_NONE);
+    assert(button_step(&btn, true, 10000) == BTN_LONG);
+    assert(button_step(&btn, false, 10500) == BTN_NONE);
+    assert(button_step(&btn, false, 12000) == BTN_NONE);
+
+    // 7. BLE Cycling Power Service (0x1818 / 0x2A63) crank integration
+    cps_state_t cps = {0};
+    uint8_t cps_pkt[8];
+    // 90 rpm (rpm2 = 180) for 2 x 1000ms -> exact 3 revs and 2048 ticks (2.000s => 90.0 rpm)
+    assert(pack_cps_measurement(&cps, 225, 180, 1000, cps_pkt) == 8);
+    assert((cps_pkt[0] | (cps_pkt[1] << 8)) == 0x0020);
+    assert((int16_t)(cps_pkt[2] | (cps_pkt[3] << 8)) == 225);
+    assert(pack_cps_measurement(&cps, 225, 180, 1000, cps_pkt) == 8);
+    assert(cps.crank_revs == 3);
+    assert(cps.last_event_1024 == 2048);
+    // Coasting (0 rpm) leaves revs and last event time unchanged
+    assert(pack_cps_measurement(&cps, 0, 0, 1000, cps_pkt) == 8);
+    assert(cps.crank_revs == 3 && cps.last_event_1024 == 2048);
+
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);
-    puts("PASS: policy, clamp, modes, reverse-ERG, sim/scale, HR, NVS codec");
+    puts("PASS: policy, clamp, modes, reverse-ERG, sim/scale, HR, NVS codec, button, CPS");
     return 0;
 }

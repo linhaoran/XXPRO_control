@@ -8,9 +8,9 @@
 #define GRADE_LIMIT 300
 
 #define ADMIN_PROTO_VER 1
-#define ADMIN_STATE_LEN 68
+#define ADMIN_STATE_LEN 72
 #define ADMIN_CONFIG_LEN 76
-#define ADMIN_FW_MINOR 2
+#define ADMIN_FW_MINOR 3
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 
@@ -67,6 +67,22 @@ typedef struct {
     uint8_t hr_bpm;
 } bike_sample_t;
 
+typedef enum { BTN_NONE = 0, BTN_SHORT = 1, BTN_DOUBLE = 2, BTN_LONG = 3 } button_event_t;
+
+typedef struct {
+    bool down;
+    bool long_fired;
+    uint8_t clicks;
+    int64_t pressed_at;
+    int64_t released_at;
+} button_state_t;
+
+typedef struct {
+    uint32_t rev_q16;
+    uint16_t crank_revs;
+    uint16_t last_event_1024;
+} cps_state_t;
+
 void config_defaults(xxpro_config_t *c);
 void config_sanitize(xxpro_config_t *c);
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]);
@@ -83,3 +99,6 @@ uint16_t estimate_speed100(int watts);
 size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
                            const bike_sample_t *raw, uint32_t seq,
                            bike_sample_t *out, uint8_t pkt[9]);
+
+button_event_t button_step(button_state_t *b, bool pressed, int64_t now_ms);
+size_t pack_cps_measurement(cps_state_t *st, int16_t watts, uint16_t rpm2, uint32_t dt_ms, uint8_t pkt[8]);

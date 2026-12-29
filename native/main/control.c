@@ -304,3 +304,56 @@ size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
     }
     return 8;
 }
+
+button_event_t button_step(button_state_t *b, bool pressed, int64_t now_ms) {
+    if (!b) return BTN_NONE;
+    if (pressed) {
+        if (!b->down) {
+            b->down = true;
+            b->pressed_at = now_ms;
+            b->long_fired = false;
+        } else if (!b->long_fired && (now_ms - b->pressed_at >= 5000)) {
+            b->long_fired = true;
+            b->clicks = 0;
+            return BTN_LONG;
+        }
+        return BTN_NONE;
+    }
+    if (b->down) {
+        b->down = false;
+        int64_t held = now_ms - b->pressed_at;
+        if (!b->long_fired && held >= 40) {
+            b->clicks++;
+            b->released_at = now_ms;
+            if (b->clicks >= 2) {
+                b->clicks = 0;
+                return BTN_DOUBLE;
+            }
+        }
+        return BTN_NONE;
+    }
+    if (b->clicks == 1 && (now_ms - b->released_at >= 450)) {
+        b->clicks = 0;
+        return BTN_SHORT;
+    }
+    return BTN_NONE;
+}
+
+size_t pack_cps_measurement(cps_state_t *st, int16_t watts, uint16_t rpm2, uint32_t dt_ms, uint8_t pkt[8]) {
+    if (st && rpm2 > 0 && dt_ms > 0) {
+        uint64_t delta_q16 = ((uint64_t)rpm2 * (uint64_t)dt_ms * 65536ULL) / 120000ULL;
+        uint64_t acc = (uint64_t)st->rev_q16 + delta_q16;
+        uint32_t whole = (uint32_t)(acc >> 16);
+        st->rev_q16 = (uint32_t)(acc & 0xffffULL);
+        if (whole > 0) {
+            st->crank_revs = (uint16_t)(st->crank_revs + whole);
+            uint32_t ticks = (uint32_t)(((uint64_t)whole * 122880ULL + (uint64_t)(rpm2 / 2u)) / (uint64_t)rpm2);
+            st->last_event_1024 = (uint16_t)(st->last_event_1024 + ticks);
+        }
+    }
+    put16u(pkt + 0, 0x0020u); // Crank Revolution Data Present
+    put16u(pkt + 2, (uint16_t)watts);
+    put16u(pkt + 4, st ? st->crank_revs : 0u);
+    put16u(pkt + 6, st ? st->last_event_1024 : 0u);
+    return 8;
+}

@@ -1,4 +1,4 @@
-# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.2）
+# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.3）
 
 本文档定义智骑 XX-Pro 骑行台控制器（ESP32-S3 / ESP32-C3，ESP-IDF 5.5 + NimBLE）升级版的整体架构、蓝牙 GATT 管理协议、控制权仲裁策略、双向数据模拟机制以及 GitHub Pages Web Bluetooth PWA 控制台设计。
 
@@ -104,14 +104,14 @@
   - `...0003` **`ADMIN_CMD`** (`WRITE | NOTIFY`)：系统操作与上行手动控台指令，通知回包 `[0x80, cmd_id, rc]`
   - `...0004` **`ADMIN_LOG`** (`NOTIFY`)：实时 UTF-8 协议/事件日志行（最长 96 字节，如 `TX 05 c800`、`RX 800501 ok`、`DISC ep=1 r=531`）
 
-### 4.1 `ADMIN_STATE` 帧布局（68 字节，Version = 1，向后兼容 64 字节）
+### 4.1 `ADMIN_STATE` 帧布局（72 字节，Version = 1，向后兼容 64 / 68 字节）
 
 | 偏移 | 类型 | 字段 | 说明 |
 |---:|---|---|---|
 | 0 | `u8` | `ver` | 协议版本 `1` |
 | 1 | `u8` | `chip` | `1=ESP32-S3`, `2=ESP32-C3` |
 | 2 | `u8` | `flags` | `b0:online b1:trainer_live b2:joining b3:granted b4:ep0_conn b5:ep0_sub b6:ep1_conn b7:ep1_sub` |
-| 3 | `u8` | `flags2` | `b0:offline_sim b1:web_manual b2:stale b3:cap_erg b4:cap_sim b5:cap_res b6:hrs_sub` |
+| 3 | `u8` | `flags2` | `b0:offline_sim b1:web_manual b2:stale b3:cap_erg b4:cap_sim b5:cap_res b6:hrs_sub b7:cps_sub` |
 | 4..7 | `u32` | `uptime_s` | 开机秒数 |
 | 8..13 | `u16/u16/i16` | `raw_speed100, raw_rpm2, raw_watts` | 真机原始运动数据 |
 | 14..19 | `u16/u16/i16` | `out_speed100, out_rpm2, out_watts` | 变换/模拟后下发数据（EP1 视图） |
@@ -126,7 +126,10 @@
 | 52..59 | `u32 × 2` | `free_heap, min_heap` | 当前与历史最低空闲堆（字节） |
 | 60..63 | `u16 × 2` | `trainer_lo, trainer_hi` | 真机上报的功率范围下限/上限（W） |
 | 64..66 | `i8 × 3` | `trainer_rssi, ep0_rssi, ep1_rssi` | 上游真机、EP0、EP1 实时 RSSI（dBm，`-127` 表示无连接） |
-| 67 | `u8` | `fw_minor` | 固件次版本号（v3.2 为 `2`） |
+| 67 | `u8` | `fw_minor` | 固件次版本号（v3.3 为 `3`） |
+| 68..69 | `u16` | `last_ctrl_rtt_ms` | 最近一次真机控制指令往返延迟（ms） |
+| 70 | `u8` | `reset_reason` | 上次复位原因（`esp_reset_reason()`） |
+| 71 | `u8` | `btn_events` | 板载 BOOT 物理按键累计触发次数 |
 
 ### 4.2 `ADMIN_CONFIG` 帧布局（76 字节，Version = 1）
 
