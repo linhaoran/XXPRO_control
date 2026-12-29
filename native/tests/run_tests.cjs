@@ -179,6 +179,27 @@ try {
     console.log('SKIP: esp-clang not found');
   }
 
+  // 5. Serial QA log analyzer smoke test (Python)
+  const py = findTool([
+    'D:\\Tools\\Espressif\\python_env\\idf5.5_py3.11_env\\Scripts\\python.exe',
+    'D:\\Tools\\Espressif\\tools\\idf-python\\3.11.2\\python.exe'
+  ]) || (process.platform === 'win32' ? 'python' : 'python3');
+  const sampleLog = [
+    'I (120) XXPRO: BOOT v3.6.0 rst=1',
+    'I (30120) XXPRO: RX 800501 ok 210ms',
+    'I (30400) XXPRO: RX 800501 ok 240ms',
+    'I (60120) XXPRO: STAT up=60s live=1 sub=1/1 rx=240 tx=240/240 drop=0 speed100=3200 rpm2=180 W=200 mode=05 ergW=200 grade100=0 ok/req=2/2 err=0 merged=1 q=0 lost=0 heap=160000 min=148000'
+  ].join('\n');
+  const outJson = execFileSync(py, [path.join(root, 'native/tools/analyze_serial_log.py'), '--json'], {
+    input: sampleLog,
+    encoding: 'utf8'
+  });
+  const parsed = JSON.parse(outJson);
+  if (parsed.verdict !== 'PASS' || parsed.min_heap_bytes !== 148000 || parsed.rtt.avg_ms !== 225.0) {
+    throw new Error('analyze_serial_log.py unexpected result: ' + outJson);
+  }
+  console.log('PASS: analyze_serial_log.py (BOOT/STAT/RTT QA summary verified)');
+
   console.log('\nALL REGRESSION TESTS PASSED.');
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

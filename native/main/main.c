@@ -37,12 +37,12 @@ policy_t policy;
 xxpro_config_t cfg;
 
 static struct ble_npl_callout timer;
-static uint16_t data_h, status_h, ctrl_h, hr_h, cps_h;
+static uint16_t data_h, status_h, ctrl_h, hr_h, cps_h, csc_h;
 static uint16_t admin_state_h, admin_cfg_h, admin_cmd_h, admin_log_h;
 
 static struct endpoint_state {
     uint16_t conn;
-    bool configured, notify, status, indicate, hr_notify, cps_notify;
+    bool configured, notify, status, indicate, hr_notify, cps_notify, csc_notify;
     bool admin_state, admin_cmd, admin_log;
     ble_addr_t addr;
 } ep[3];
@@ -56,6 +56,7 @@ static uint8_t boot_reset_reason;
 static uint8_t btn_event_count;
 static button_state_t boot_btn;
 static cps_state_t cps_state;
+static csc_state_t csc_state;
 static power_smoother_t pwr_smooth;
 
 #define LOG_RING_CAP 24
@@ -217,7 +218,8 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     if (policy.capabilities & 0x2000u) f2 |= 0x10;
     if (policy.capabilities & 0x0004u) f2 |= 0x20;
     if ((ep[0].conn != NO_LINK && ep[0].hr_notify) || (ep[1].conn != NO_LINK && ep[1].hr_notify)) f2 |= 0x40;
-    if ((ep[0].conn != NO_LINK && ep[0].cps_notify) || (ep[1].conn != NO_LINK && ep[1].cps_notify)) f2 |= 0x80;
+    if ((ep[0].conn != NO_LINK && (ep[0].cps_notify || ep[0].csc_notify)) ||
+        (ep[1].conn != NO_LINK && (ep[1].cps_notify || ep[1].csc_notify))) f2 |= 0x80;
     out[3] = f2;
 
     put32(out + 4, (uint32_t)(now / 1000));
@@ -495,6 +497,37 @@ static int cps_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
     return BLE_ATT_ERR_READ_NOT_PERMITTED;
 }
 
+static int csc_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
+    if (ctx->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
+    if (uuid == 0x2a5c) {
+        uint16_t feat = 0x0003u; // Wheel + Crank Revolution Data Supported
+        return os_mbuf_append(ctx->om, &feat, sizeof(feat)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+    }
+    if (uuid == 0x2a5d) {
+        uint8_t loc = 13; // Rear Hub
+        return os_mbuf_append(ctx->om, &loc, sizeof(loc)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+    }
+    return BLE_ATT_ERR_READ_NOT_PERMITTED;
+}
+
+static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
+    if (ctx->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
+    const char *s = NULL;
+    if (uuid == 0x2a29) s = "ThinkRider / XXPRO";
+#if CONFIG_IDF_TARGET_ESP32S3
+    else if (uuid == 0x2a24) s = "XXPRO-S3";
+#elif CONFIG_IDF_TARGET_ESP32C3
+    else if (uuid == 0x2a24) s = "XXPRO-C3";
+#else
+    else if (uuid == 0x2a24) s = "XXPRO";
+#endif
+    else if (uuid == 0x2a26) s = "3.6.0";
+    if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
+    return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+}
+
 static void handle_admin_cmd(const uint8_t *buf, size_t len) {
     if (!len) return;
     uint8_t cmd = buf[0];
@@ -550,6 +583,15 @@ static void handle_admin_cmd(const uint8_t *buf, size_t len) {
     }
     if (cmd == 0x07) {
         trainer_discovery_start();
+        admin_cmd_ack(cmd, 0);
+        return;
+    }
+    if (cmd == 0x08) {
+        stats.frames = stats.tx[0] = stats.tx[1] = 0;
+        stats.drops = stats.requests = stats.ok = stats.errors = stats.merged = stats.disconnects = 0;
+        stats.last_rtt_ms = 0;
+        btn_event_count = 0;
+        bridge_log("STAT counters cleared");
         admin_cmd_ack(cmd, 0);
         return;
     }
@@ -691,6 +733,20 @@ static const struct ble_gatt_chr_def cps_chars[] = {
     {0}
 };
 
+static const struct ble_gatt_chr_def csc_chars[] = {
+    CHR16(0x2a5b, csc_access_cb, BLE_GATT_CHR_F_NOTIFY, &csc_h),
+    CHR16(0x2a5c, csc_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    CHR16(0x2a5d, csc_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    {0}
+};
+
+static const struct ble_gatt_chr_def dis_chars[] = {
+    CHR16(0x2a29, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    CHR16(0x2a24, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    CHR16(0x2a26, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    {0}
+};
+
 static const struct ble_gatt_chr_def admin_chars[] = {
     { .uuid = ADMIN_UUID128(0x01), .access_cb = admin_access_cb,
       .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .val_handle = &admin_state_h },
@@ -706,7 +762,9 @@ static const struct ble_gatt_chr_def admin_chars[] = {
 static const struct ble_gatt_svc_def services[] = {
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1826), .characteristics = ftms_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1818), .characteristics = cps_chars },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1816), .characteristics = csc_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180d), .characteristics = hrs_chars },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180a), .characteristics = dis_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = ADMIN_UUID128(0x00), .characteristics = admin_chars },
     {0}
 };
@@ -720,7 +778,7 @@ static void bind_link(int i, uint16_t c) {
         return;
     }
     ep[i].conn = c;
-    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].hr_notify = ep[i].cps_notify = false;
+    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].hr_notify = ep[i].cps_notify = ep[i].csc_notify = false;
     ep[i].admin_state = ep[i].admin_cmd = ep[i].admin_log = false;
     if (i == ADMIN) admin_hb_ms = millis();
     bridge_log("LINK ep=%d h=%u", i, c);
@@ -757,7 +815,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         enum endpoint id = role(e->disconnect.conn.conn_handle);
         if (id == UNKNOWN) break;
         ep[id].conn = NO_LINK;
-        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].hr_notify = ep[id].cps_notify = false;
+        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].hr_notify = ep[id].cps_notify = ep[id].csc_notify = false;
         ep[id].admin_state = ep[id].admin_cmd = ep[id].admin_log = false;
         bridge_log("DISC ep=%d r=%d", id, e->disconnect.reason);
         if (id == VIEW || id == CONTROL) {
@@ -787,6 +845,9 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         else if (ah == cps_h) {
             ep[id].cps_notify = e->subscribe.cur_notify;
             bridge_log("SUB ep=%d cps=%d", id, ep[id].cps_notify);
+        } else if (ah == csc_h) {
+            ep[id].csc_notify = e->subscribe.cur_notify;
+            bridge_log("SUB ep=%d csc=%d", id, ep[id].csc_notify);
         }
         else if (ah == admin_state_h) ep[id].admin_state = e->subscribe.cur_notify;
         else if (ah == admin_cmd_h) ep[id].admin_cmd = e->subscribe.cur_notify;
@@ -1091,6 +1152,17 @@ static void tick(struct ble_npl_event *event) {
                 }
             }
         }
+        bool any_csc = (ep[0].conn != NO_LINK && ep[0].csc_notify) || (ep[1].conn != NO_LINK && ep[1].csc_notify);
+        if (any_csc) {
+            uint8_t csc_pkt[11];
+            pack_csc_measurement(&csc_state, stats.out.speed100, stats.out.rpm2, 1000, csc_pkt);
+            for (int i = 0; i < 2; i++) {
+                if (ep[i].conn != NO_LINK && ep[i].csc_notify) {
+                    struct os_mbuf *m = ble_hs_mbuf_from_flat(csc_pkt, sizeof(csc_pkt));
+                    if (m) ble_gatts_notify_custom(ep[i].conn, csc_h, m);
+                }
+            }
+        }
     }
 
     // Paced history log replay (1 line per 40 ms tick)
@@ -1282,7 +1354,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.5.0 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.6.0 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

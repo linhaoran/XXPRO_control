@@ -164,6 +164,15 @@ assert.deepStrictEqual(zwo.steps[0], { watts: 100, sec: 10 });
 assert.deepStrictEqual(zwo.steps[3], { watts: 180, sec: 60 });
 assert.deepStrictEqual(zwo.steps[7], { watts: 150, sec: 45 });
 
+// 5a2. Workout IF/TSS/kJ metrics calculator
+const wm = app.calcWorkoutMetrics([{ watts: 200, sec: 1800 }, { watts: 200, sec: 1800 }], 200);
+assert.strictEqual(wm.totalSec, 3600);
+assert.strictEqual(wm.avgW, 200);
+assert.strictEqual(wm.np, 200);
+assert.strictEqual(wm.ifactor, 1);
+assert.strictEqual(wm.tss, 100);
+assert.strictEqual(wm.workKj, 720);
+
 // 5b. BLE scan line parser & Markdown acceptance report
 assert.deepStrictEqual(app.parseScanLine('SCAN -56 1 Think XX01-1004014'), { rssi: -56, hasFtms: true, name: 'Think XX01-1004014' });
 assert.deepStrictEqual(app.parseScanLine('SCAN -70 0 Forerunner 255'), { rssi: -70, hasFtms: false, name: 'Forerunner 255' });

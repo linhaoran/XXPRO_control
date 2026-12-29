@@ -73,13 +73,13 @@ ERG 新目标确认后白闪，SIM 首次及相对上次提示累计变化至少
 源码使用 SPI2 的 MOSI 驱动 GRB 单灯，无外接时钟。light_driver.h 的 LIGHT_PIN 可设为 48、38 或 -1 关闭，LIGHT_LEVEL 为 0 至 255，默认 26。C3 因板型待定默认关闭。重新编译 S3 默认使用 48，不会自动覆盖预编译镜像。灯效测试位于 tests/light_test.c。
 启动串口标志为 LED GPIO48 level=26 spi-v4 或 GPIO38 spi-v3 对应行。GPIO48 串口 LED BREATH ON/OFF 表示呼吸模式开始或结束，双订阅且仍有速度时滑行也触发呼吸。发送使用独立缓冲区与非阻塞队列。若出现 LED SPI init、queue failed 或 completion failed，灯效未正常运行，此时灯色不能判断连接状态。对照 SUB 和 STAT 日志确认订阅。
 
-## v3.5 通用 FTMS 兼容、动态双端仲裁、.tcx / .zwo 与实机验收向导
+## v3.6 完整传感器栈（FTMS/CPS/CSC/HRS/DIS）、防息屏自动重连与串口 QA 工具
 
 完整架构与二进制协议见根目录 `DESIGN.md`，静态 PWA 网页位于根目录 `docs/`（可直接通过 GitHub Pages 选择 `main` 分支 `/docs` 目录部署）。
 
-- 蓝牙服务与通用 FTMS：4 路并发连接、3 套独立扩展广播实例（`EP0` 智骑、`EP1` MyWhoosh 且支持 `0x180D` 动态心率广播、`EP2` `XXPRO-CFG` 管理端开机即上线）；支持**五档控阻模式（`EP1 / EP0 / AUTO 先到先得 / WEB / LOCKED`）**；上游新增**标准 FTMS `0x2AD2` 全标志位解析器**与可选 `0x2AD8` 兜底，配合 **5 秒附近骑行台扫描（`CMD 0x07`）** 可兼容多品牌 FTMS 骑行台；同时暴露标准 **BLE Cycling Power Service（`0x1818 / 0x2A63`）**。
-- 稳定性与物理按键：NimBLE 主机任务接入 10 秒硬件 Task WDT 自动重启，启动记录复位原因；控制队列支持 ERG/SIM 智能覆盖合并与 3 秒过期指令丢弃，并测量真机控制往返 RTT；支持 1–10 秒可配置功率滚动平滑；板载 BOOT 键（S3 `GPIO0` / C3 `GPIO9`）支持短按切换锁阻、双击紧急卸阻并重连、长按 5 秒恢复出厂默认。
-- 控制台能力：FTP 功率区间实时色标（Z1–Z7）、全屏骑行仪表 HUD、90 秒实时趋势曲线、蓝牙 RSSI、骑行会话统计（平均/最大功率、30s NP、做功 kJ、累计距离、丢包率、控制 RTT）及 **Garmin `.tcx`（可上传 Strava/Garmin）+ 1 Hz CSV 导出**、自定义多段 ERG 间歇训练（支持 **`.zwo` 课表导入**、分区柱状图与 3-2-1 提示音）、配置 JSON 备份/导入、24 条历史回放、以及内置 10 项实机验收向导与 Markdown 验收报告一键导出。
+- 蓝牙服务与通用 FTMS：4 路并发连接、3 套独立扩展广播实例（`EP0` 智骑、`EP1` MyWhoosh 且支持 `0x180D` 动态心率广播、`EP2` `XXPRO-CFG` 管理端开机即上线）；支持**五档控阻模式（`EP1 / EP0 / AUTO 先到先得 / WEB / LOCKED`）**；上游支持**标准 FTMS `0x2AD2` 全标志位解析**与可选 `0x2AD8` 兜底，配合 **5 秒附近骑行台扫描（`CMD 0x07`）** 可兼容多品牌 FTMS 骑行台；对外完整提供 **FTMS (`0x1826`) + CPS (`0x1818`) + CSC (`0x1816` 轮速+踏频积分，原生适配 Garmin 手表/码表) + HRS (`0x180D`) + DIS (`0x180A`)** 五大标准 BLE 服务。
+- 稳定性与物理按键：NimBLE 主机任务接入 10 秒硬件 Task WDT 自动重启，启动记录复位原因；支持 `CMD 0x08` 一键清零收发统计计数；控制队列支持 ERG/SIM 智能覆盖合并与 3 秒过期指令丢弃，并测量真机控制往返 RTT；支持 1–10 秒可配置功率滚动平滑；板载 BOOT 键（S3 `GPIO0` / C3 `GPIO9`）支持短按切换锁阻、双击紧急卸阻并重连、长按 5 秒恢复出厂默认。
+- 控制台与 QA 工具：FTP 功率区间实时色标（Z1–Z7）、防息屏常亮（Screen Wake Lock）、蓝牙意外断线自动重连、全屏 HUD（`F`/`Esc` 快捷键）、90 秒实时趋势曲线、蓝牙 RSSI、骑行会话统计（平均/最大功率、30s NP、IF/TSS、做功 kJ、累计距离、丢包率、控制 RTT）及 **Garmin `.tcx`（可上传 Strava/Garmin）+ 1 Hz CSV 导出**、自定义多段 ERG 间歇训练（支持 **`.zwo` 课表导入**、IF/TSS/kJ 预估、分区柱状图与 3-2-1 提示音）、配置 JSON 备份/导入、24 条历史回放、10 项实机验收向导与 Markdown 报告导出，以及命令行串口日志分析工具 `native/tools/analyze_serial_log.py`。
 - 预编译变体：ESP32-S3 同时提供 GPIO48（默认 `xxpro_native.bin` / `led48.bin`）与 GPIO38（`led38.bin`，通过 `.\Flash-S3-v3.1.cmd --led38` 刷入）；ESP32-C3 提供 SuperMini GPIO8 蓝灯镜像。
 - 防呆说明：默认断电重启恢复“真实直通（1.0x）”，仅在网页显式勾选“断电保留模拟/缩放设置”并保存至 NVS 时才持久保留。
 - 离线回归测试：根目录运行 `node native\tests\run_tests.cjs`（含端到端 Mock WebBLE 集成测试 `web_ui_smoke.cjs`）。
@@ -103,6 +103,6 @@ ERG 新目标确认后白闪，SIM 首次及相对上次提示累计变化至少
 .\Flash-S3-v3.1.cmd --check           # 仅离线校验镜像版本与 SHA-256，不连接板卡
 ```
 
-刷完上电后，串口出现 `BOOT v3.5.0` 与 `ADV 2 XXPRO-CFG rc=0` 即表示就绪。
+刷完上电后，串口出现 `BOOT v3.6.0` 与 `ADV 2 XXPRO-CFG rc=0` 即表示就绪。
 
 

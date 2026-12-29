@@ -475,6 +475,47 @@ size_t pack_cps_measurement(cps_state_t *st, int16_t watts, uint16_t rpm2, uint3
     return 8;
 }
 
+size_t pack_csc_measurement(csc_state_t *st, uint16_t speed100, uint16_t rpm2, uint32_t dt_ms, uint8_t pkt[11]) {
+    // 700x25c wheel circumference = 2105 mm -> 1 rev = 2.105 m
+    // speed_mm_per_s = speed100 * 1000 / 360 = speed100 * 25 / 9
+    // delta_revs = (speed100 * 25 * dt_ms) / (9 * 2105 * 1000) = (speed100 * dt_ms) / 757800
+    if (st && dt_ms > 0) {
+        if (speed100 > 0) {
+            uint64_t w_q16 = ((uint64_t)speed100 * (uint64_t)dt_ms * 65536ULL) / 757800ULL;
+            uint64_t acc = (uint64_t)st->wheel_q16 + w_q16;
+            uint32_t whole = (uint32_t)(acc >> 16);
+            st->wheel_q16 = (uint32_t)(acc & 0xffffULL);
+            if (whole > 0) {
+                st->wheel_revs += whole;
+                // ticks (1/1024s) = whole * 757800 * 1024 / (speed100 * 1000) = whole * 775987.2 / speed100
+                uint32_t ticks = (uint32_t)(((uint64_t)whole * 775987ULL + (uint64_t)(speed100 / 2u)) / (uint64_t)speed100);
+                st->last_wheel_1024 = (uint16_t)(st->last_wheel_1024 + ticks);
+            }
+        }
+        if (rpm2 > 0) {
+            uint64_t c_q16 = ((uint64_t)rpm2 * (uint64_t)dt_ms * 65536ULL) / 120000ULL;
+            uint64_t acc = (uint64_t)st->crank_q16 + c_q16;
+            uint32_t whole = (uint32_t)(acc >> 16);
+            st->crank_q16 = (uint32_t)(acc & 0xffffULL);
+            if (whole > 0) {
+                st->crank_revs = (uint16_t)(st->crank_revs + whole);
+                uint32_t ticks = (uint32_t)(((uint64_t)whole * 122880ULL + (uint64_t)(rpm2 / 2u)) / (uint64_t)rpm2);
+                st->last_crank_1024 = (uint16_t)(st->last_crank_1024 + ticks);
+            }
+        }
+    }
+    pkt[0] = 0x03; // Wheel Revolution Data Present (bit 0) | Crank Revolution Data Present (bit 1)
+    uint32_t wr = st ? st->wheel_revs : 0u;
+    pkt[1] = (uint8_t)(wr & 0xffu);
+    pkt[2] = (uint8_t)((wr >> 8) & 0xffu);
+    pkt[3] = (uint8_t)((wr >> 16) & 0xffu);
+    pkt[4] = (uint8_t)((wr >> 24) & 0xffu);
+    put16u(pkt + 5, st ? st->last_wheel_1024 : 0u);
+    put16u(pkt + 7, st ? st->crank_revs : 0u);
+    put16u(pkt + 9, st ? st->last_crank_1024 : 0u);
+    return 11;
+}
+
 void power_smooth_reset(power_smoother_t *s) {
     if (!s) return;
     s->head = 0;

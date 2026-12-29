@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.5</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.6</small>
       </div>
     </div>
     <div class="top-actions">
@@ -45,6 +45,7 @@
           实时遥测（转发输出 vs 真机原始）
           <div class="btn-row">
             <label class="ftp-inline">FTP <input id="inFtpW" type="number" min="60" max="600" step="5" value="220"> W</label>
+            <button id="btnWakeLock" class="btn sm">防息屏: 关</button>
             <button id="btnHudMode" class="btn sm">全屏仪表</button>
             <span id="liveModeBadge" class="badge">等待连接</span>
           </div>
@@ -132,6 +133,7 @@
           <div class="kv"><span>会话时长</span><b id="ssDur">00:00</b></div>
           <div class="kv"><span>平均 / 最大功率</span><b id="ssPow">0 / 0 W</b></div>
           <div class="kv"><span>标准化功率 NP</span><b id="ssNp">— W</b></div>
+          <div class="kv"><span>强度 IF / 负荷 TSS</span><b id="ssIfTss">— / —</b></div>
           <div class="kv"><span>累计做功</span><b id="ssKj">0.0 kJ</b></div>
           <div class="kv"><span>平均 / 最大踏频</span><b id="ssCad">0 / 0 rpm</b></div>
           <div class="kv"><span>累计距离</span><b id="ssDist">0.00 km</b></div>
@@ -141,7 +143,12 @@
       </div>
 
       <div class="card" id="cardSysHealth">
-        <h2>系统健康与收发统计（同步串口 STAT）</h2>
+        <h2>
+          系统健康与收发统计（同步串口 STAT）
+          <div class="btn-row">
+            <button id="btnResetCounters" class="btn sm">清零统计计数</button>
+          </div>
+        </h2>
         <div class="stat-kv">
           <div class="kv"><span>芯片 / 运行时长</span><b id="stUptime">—</b></div>
           <div class="kv"><span>上次启动原因</span><b id="stReset">—</b></div>
@@ -434,6 +441,7 @@
           <input id="inZwoFile" type="file" accept=".zwo,.xml" style="display:none">
         </div>
         <div id="wkChart" class="wk-bars"></div>
+        <div id="wkMeta" class="wk-meta"></div>
         <div class="field">
           <input id="inWorkoutPlan" type="text" value="100 20, 150 20, 200 20, 150 20, 100 20">
         </div>

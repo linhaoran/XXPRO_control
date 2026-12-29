@@ -245,8 +245,24 @@ int main(void) {
     ap.owner = OWNER_NONE;
     assert(process_control_cmd(&ap, &cfg, CONTROL, erg200, 3, out, &clamped) == 0);
 
+    // 12. BLE Cycling Speed & Cadence Service (0x1816 / 0x2A5B) wheel + crank integration
+    csc_state_t csc = {0};
+    uint8_t csc_pkt[11];
+    // 36.00 km/h (10.0 m/s -> ~4.75 rev/s on 2.105m wheel) & 90 rpm (1.5 rev/s) over 2 x 1000ms
+    assert(pack_csc_measurement(&csc, 3600, 180, 1000, csc_pkt) == 11);
+    assert(csc_pkt[0] == 0x03);
+    assert(pack_csc_measurement(&csc, 3600, 180, 1000, csc_pkt) == 11);
+    assert(csc.wheel_revs == 9);
+    assert(csc.crank_revs == 3 && csc.last_crank_1024 == 2048);
+    uint32_t wr_wire = (uint32_t)csc_pkt[1] | ((uint32_t)csc_pkt[2] << 8) |
+                       ((uint32_t)csc_pkt[3] << 16) | ((uint32_t)csc_pkt[4] << 24);
+    assert(wr_wire == 9);
+    // Coasting (0 speed, 0 rpm) keeps wheel & crank counters unchanged
+    assert(pack_csc_measurement(&csc, 0, 0, 1000, csc_pkt) == 11);
+    assert(csc.wheel_revs == 9 && csc.crank_revs == 3);
+
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);
-    puts("PASS: policy, clamp, modes, EP0/AUTO, reverse-ERG, FTMS-2AD2, sim/scale, HR, NVS, button, CPS, scan, smooth");
+    puts("PASS: policy, clamp, modes, EP0/AUTO, reverse-ERG, FTMS-2AD2, sim/scale, HR, NVS, button, CPS, CSC, scan, smooth");
     return 0;
 }

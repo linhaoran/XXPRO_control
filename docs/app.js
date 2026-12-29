@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.5)
+/* XX PRO Web Bluetooth PWA Console (v3.6)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -221,6 +221,28 @@ function parseWorkoutPlan(text) {
     if (Number.isFinite(watts) && Number.isFinite(sec)) steps.push({ watts, sec });
   }
   return steps;
+}
+
+function calcWorkoutMetrics(steps, ftp) {
+  const f = Math.max(60, Number(ftp) || 220);
+  if (!Array.isArray(steps) || !steps.length) {
+    return { totalSec: 0, avgW: 0, np: 0, ifactor: 0, tss: 0, workKj: 0 };
+  }
+  let totalSec = 0, sumW = 0, sumW4 = 0;
+  for (const s of steps) {
+    const sec = Math.max(0, Number(s.sec) || 0);
+    const w = Math.max(0, Number(s.watts) || 0);
+    totalSec += sec;
+    sumW += w * sec;
+    sumW4 += Math.pow(w, 4) * sec;
+  }
+  if (!totalSec) return { totalSec: 0, avgW: 0, np: 0, ifactor: 0, tss: 0, workKj: 0 };
+  const avgW = Math.round(sumW / totalSec);
+  const np = Math.round(Math.pow(sumW4 / totalSec, 0.25));
+  const ifactor = np / f;
+  const tss = Math.round((totalSec * np * ifactor) / (f * 36));
+  const workKj = sumW / 1000;
+  return { totalSec, avgW, np, ifactor: Number(ifactor.toFixed(2)), tss, workKj: Number(workKj.toFixed(1)) };
 }
 
 function getPowerZone(watts, ftp) {
@@ -477,7 +499,7 @@ if (typeof module !== 'undefined' && module.exports) {
     STATE_MIN_LEN, STATE_LEN, CFG_LEN,
     decodeState, decodeConfig, encodeConfig, defaultConfig,
     createSerialQueue, formatRssiText, formatCsvRow,
-    parseWorkoutPlan, getPowerZone, parseZwoXml,
+    parseWorkoutPlan, calcWorkoutMetrics, getPowerZone, parseZwoXml,
     parseScanLine, buildAcceptanceMarkdown, createSessionTracker
   };
 }
@@ -487,6 +509,10 @@ if (typeof document !== 'undefined') {
   const $ = (id) => document.getElementById(id);
 
   let bleDev = null;
+  let userDisconnect = false;
+  let reconnTimer = null;
+  let reconnTries = 0;
+  let wakeLock = null;
   let chars = {};
   const enqueueGatt = createSerialQueue();
   const session = createSessionTracker();
@@ -510,10 +536,14 @@ if (typeof document !== 'undefined') {
 
   function renderWorkoutBars(activeIdx) {
     const box = $('wkChart');
+    const metaEl = $('wkMeta');
     if (!box) return;
     const steps = parseWorkoutPlan($('inWorkoutPlan').value);
     box.innerHTML = '';
-    if (!steps.length) return;
+    if (!steps.length) {
+      if (metaEl) metaEl.textContent = '';
+      return;
+    }
     const maxW = Math.max(ftpWatts * 1.3, ...steps.map((s) => s.watts), 100);
     const totalSec = steps.reduce((a, s) => a + s.sec, 0) || 1;
     steps.forEach((s, i) => {
@@ -526,6 +556,36 @@ if (typeof document !== 'undefined') {
       bar.title = `第 ${i + 1} 段: ${s.watts}W (${z.name}) × ${s.sec}s (${Math.round((s.sec * 100) / totalSec)}%)`;
       box.appendChild(bar);
     });
+    if (metaEl) {
+      const wm = calcWorkoutMetrics(steps, ftpWatts);
+      metaEl.textContent = `共 ${steps.length} 段 · 时长 ${formatMmSs(wm.totalSec)} · 均功 ${wm.avgW}W · 预估 NP ${wm.np}W · IF ${wm.ifactor.toFixed(2)} · TSS ${wm.tss} · ${wm.workKj.toFixed(1)} kJ`;
+    }
+  }
+
+  async function toggleWakeLock() {
+    const btn = $('btnWakeLock');
+    if (wakeLock) {
+      try { await wakeLock.release(); } catch {}
+      wakeLock = null;
+      if (btn) { btn.textContent = '防息屏: 关'; btn.className = 'btn sm'; }
+      toast('已关闭屏幕常亮');
+      return;
+    }
+    if (!navigator.wakeLock || !navigator.wakeLock.request) {
+      toast('当前浏览器不支持 Screen Wake Lock API');
+      return;
+    }
+    try {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => {
+        wakeLock = null;
+        if (btn) { btn.textContent = '防息屏: 关'; btn.className = 'btn sm'; }
+      });
+      if (btn) { btn.textContent = '防息屏: 开'; btn.className = 'btn sm primary'; }
+      toast('已开启防息屏常亮');
+    } catch (e) {
+      toast('防息屏请求被拒绝: ' + e.message);
+    }
   }
 
   const QA_ITEMS = [
@@ -880,6 +940,17 @@ if (typeof document !== 'undefined') {
     $('ssDur').textContent = formatMmSs(snap.elapsedS);
     $('ssPow').textContent = `${snap.avgW} / ${snap.maxW} W`;
     $('ssNp').textContent = snap.np !== null ? `${snap.np} W` : '— W';
+    const ifEl = $('ssIfTss');
+    if (ifEl) {
+      const refW = snap.np !== null ? snap.np : snap.avgW;
+      if (snap.elapsedS >= 10 && refW > 0) {
+        const ifVal = refW / Math.max(60, ftpWatts);
+        const tssVal = Math.round((snap.elapsedS * refW * ifVal) / (Math.max(60, ftpWatts) * 36));
+        ifEl.textContent = `${ifVal.toFixed(2)} / ${tssVal}`;
+      } else {
+        ifEl.textContent = '— / —';
+      }
+    }
     $('ssKj').textContent = `${snap.workKj.toFixed(1)} kJ`;
     $('ssCad').textContent = `${snap.avgCad} / ${snap.maxCad} rpm`;
     $('ssDist').textContent = `${snap.distKm.toFixed(2)} km`;
@@ -1148,8 +1219,12 @@ if (typeof document !== 'undefined') {
         renderConfigToUI();
         appendLog(`MANUAL SIM grade=${(g / 100).toFixed(2)}%`);
       } else if (cmd === 0x06) {
-        appendLog('HIST [0s] BOOT v3.5.0 rst=1');
+        appendLog('HIST [0s] BOOT v3.6.0 rst=1');
         appendLog('HIST [12s] LIVE FTMS caps=2008 lo=0 hi=1500');
+      } else if (cmd === 0x08) {
+        demoState.rxFrames = demoState.txEp0 = demoState.txEp1 = 0;
+        demoState.ok = demoState.req = demoState.btnEvents = 0;
+        appendLog('STAT counters cleared (demo)');
       } else if (cmd === 0x07) {
         scannedDevices.length = 0;
         renderScanList();
@@ -1259,12 +1334,63 @@ if (typeof document !== 'undefined') {
     }, 1000);
   }
 
+  async function attachGatt(dev) {
+    setConnBadge('warn', '连接中...');
+    const server = await dev.gatt.connect();
+    const svc = await server.getPrimaryService(ADMIN_SVC_UUID);
+    chars.state = await svc.getCharacteristic(ADMIN_STATE_UUID);
+    chars.cfg = await svc.getCharacteristic(ADMIN_CFG_UUID);
+    chars.cmd = await svc.getCharacteristic(ADMIN_CMD_UUID);
+    chars.log = await svc.getCharacteristic(ADMIN_LOG_UUID);
+
+    const cfgVal = await enqueueGatt(() => chars.cfg.readValue());
+    const decCfg = decodeConfig(cfgVal);
+    if (decCfg) cfg = decCfg;
+    renderConfigToUI();
+
+    const stVal = await enqueueGatt(() => chars.state.readValue());
+    const decSt = decodeState(stVal);
+    if (decSt) renderState(decSt);
+
+    chars.state.addEventListener('characteristicvaluechanged', (ev) => {
+      const s = decodeState(ev.target.value);
+      if (s) renderState(s);
+    });
+    await enqueueGatt(() => chars.state.startNotifications());
+
+    chars.cmd.addEventListener('characteristicvaluechanged', (ev) => {
+      const dv = ev.target.value;
+      if (dv.byteLength >= 3) {
+        const c = dv.getUint8(1), rc = dv.getUint8(2);
+        if (c !== 0x10) appendLog(`ACK cmd=0x${c.toString(16)} rc=${rc}`);
+        if (c === 0x02 && rc === 0) refreshConfigFromDevice();
+      }
+    });
+    await enqueueGatt(() => chars.cmd.startNotifications());
+
+    chars.log.addEventListener('characteristicvaluechanged', (ev) => {
+      const line = new TextDecoder().decode(ev.target.value);
+      appendLog(line);
+    });
+    await enqueueGatt(() => chars.log.startNotifications());
+
+    reconnTries = 0;
+    setConnBadge('ok', dev.name || 'XXPRO-CFG');
+    $('btnConnect').textContent = '断开连接';
+    appendLog(`LINK connected to ${dev.name || 'XXPRO-CFG'}`);
+    startHeartbeat();
+    await sendCmd([0x06]);
+  }
+
   async function connectBLE() {
     if (!navigator.bluetooth) {
       toast('当前浏览器不支持 Web Bluetooth（请用安卓/PC Chrome 或 Edge）');
       return;
     }
     stopDemo();
+    clearTimeout(reconnTimer);
+    reconnTimer = null;
+    userDisconnect = false;
     try {
       setConnBadge('warn', '扫描中...');
       bleDev = await navigator.bluetooth.requestDevice({
@@ -1272,50 +1398,7 @@ if (typeof document !== 'undefined') {
         optionalServices: [ADMIN_SVC_UUID]
       });
       bleDev.addEventListener('gattserverdisconnected', onDisconnected);
-      setConnBadge('warn', '连接中...');
-      const server = await bleDev.gatt.connect();
-      const svc = await server.getPrimaryService(ADMIN_SVC_UUID);
-      chars.state = await svc.getCharacteristic(ADMIN_STATE_UUID);
-      chars.cfg = await svc.getCharacteristic(ADMIN_CFG_UUID);
-      chars.cmd = await svc.getCharacteristic(ADMIN_CMD_UUID);
-      chars.log = await svc.getCharacteristic(ADMIN_LOG_UUID);
-
-      const cfgVal = await enqueueGatt(() => chars.cfg.readValue());
-      const decCfg = decodeConfig(cfgVal);
-      if (decCfg) cfg = decCfg;
-      renderConfigToUI();
-
-      const stVal = await enqueueGatt(() => chars.state.readValue());
-      const decSt = decodeState(stVal);
-      if (decSt) renderState(decSt);
-
-      chars.state.addEventListener('characteristicvaluechanged', (ev) => {
-        const s = decodeState(ev.target.value);
-        if (s) renderState(s);
-      });
-      await enqueueGatt(() => chars.state.startNotifications());
-
-      chars.cmd.addEventListener('characteristicvaluechanged', (ev) => {
-        const dv = ev.target.value;
-        if (dv.byteLength >= 3) {
-          const c = dv.getUint8(1), rc = dv.getUint8(2);
-          if (c !== 0x10) appendLog(`ACK cmd=0x${c.toString(16)} rc=${rc}`);
-          if (c === 0x02 && rc === 0) refreshConfigFromDevice();
-        }
-      });
-      await enqueueGatt(() => chars.cmd.startNotifications());
-
-      chars.log.addEventListener('characteristicvaluechanged', (ev) => {
-        const line = new TextDecoder().decode(ev.target.value);
-        appendLog(line);
-      });
-      await enqueueGatt(() => chars.log.startNotifications());
-
-      setConnBadge('ok', bleDev.name || 'XXPRO-CFG');
-      $('btnConnect').textContent = '断开连接';
-      appendLog(`LINK connected to ${bleDev.name || 'XXPRO-CFG'}`);
-      startHeartbeat();
-      await sendCmd([0x06]);
+      await attachGatt(bleDev);
       toast('已连接到 XXPRO-CFG');
     } catch (e) {
       setConnBadge('', '未连接');
@@ -1335,7 +1418,25 @@ if (typeof document !== 'undefined') {
     setConnBadge('', '未连接');
     $('btnConnect').textContent = '连接 XXPRO-CFG';
     appendLog('DISC XXPRO-CFG disconnected');
-    toast('蓝牙已断开');
+    if (!userDisconnect && bleDev && reconnTries < 5) {
+      reconnTries++;
+      const delayMs = reconnTries * 2000;
+      setConnBadge('warn', `重连中 (${reconnTries}/5)...`);
+      appendLog(`INFO 自动重连第 ${reconnTries}/5 次 (${delayMs / 1000}s 后)...`);
+      clearTimeout(reconnTimer);
+      reconnTimer = setTimeout(async () => {
+        if (userDisconnect || !bleDev || demoMode) return;
+        try {
+          await attachGatt(bleDev);
+          toast('XXPRO-CFG 自动重连成功');
+        } catch (err) {
+          appendLog(`WARN 自动重连失败: ${err.message}`);
+          onDisconnected();
+        }
+      }, delayMs);
+    } else {
+      toast('蓝牙已断开');
+    }
   }
 
   function startDemo() {
@@ -1382,7 +1483,7 @@ if (typeof document !== 'undefined') {
         queueLen: 0, disconnects: 0, freeHeap: 164800, minHeap: 149200,
         trainerLo: 0, trainerHi: 1500,
         trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
-        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 5,
+        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 6,
         lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents
       });
     }, 500);
@@ -1506,10 +1607,31 @@ if (typeof document !== 'undefined') {
     toast(`FTP 已更新为 ${ftpWatts} W`);
   });
 
+  $('btnWakeLock').addEventListener('click', toggleWakeLock);
+  $('btnResetCounters').addEventListener('click', () => sendCmd([0x08], '已清零板卡统计计数'));
+
   $('btnHudMode').addEventListener('click', () => {
     const on = document.body.classList.toggle('hud-mode');
     $('btnHudMode').textContent = on ? '退出全屏' : '全屏仪表';
     drawChart();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.key === 'Escape' && document.body.classList.contains('hud-mode')) {
+      document.body.classList.remove('hud-mode');
+      $('btnHudMode').textContent = '全屏仪表';
+      drawChart();
+    } else if (e.key === 'f' || e.key === 'F') {
+      $('btnHudMode').click();
+    } else if (e.key === '[' || e.key === ']') {
+      const delta = e.key === ']' ? 5 : -5;
+      const next = Math.max(0, Math.min(2000, Number($('inManErg').value) + delta));
+      $('inManErg').value = next;
+      $('lblManErg').textContent = `${next} W`;
+      if ($('chkInstantManual').checked) sendErgCurrent();
+    }
   });
 
   $('btnSessToggle').addEventListener('click', () => {
@@ -1538,8 +1660,13 @@ if (typeof document !== 'undefined') {
   });
 
   $('btnConnect').addEventListener('click', () => {
-    if (bleDev && bleDev.gatt.connected) bleDev.gatt.disconnect();
-    else connectBLE();
+    if (bleDev && bleDev.gatt.connected) {
+      userDisconnect = true;
+      clearTimeout(reconnTimer);
+      bleDev.gatt.disconnect();
+    } else {
+      connectBLE();
+    }
   });
 
   $('btnDemo').addEventListener('click', () => {

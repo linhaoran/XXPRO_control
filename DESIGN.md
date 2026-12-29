@@ -1,4 +1,4 @@
-# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.5）
+# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.6）
 
 本文档定义智骑 XX-Pro 骑行台控制器（ESP32-S3 / ESP32-C3，ESP-IDF 5.5 + NimBLE）升级版的整体架构、蓝牙 GATT 管理协议、控制权仲裁策略、双向数据模拟机制以及 GitHub Pages Web Bluetooth PWA 控制台设计。
 
@@ -127,7 +127,7 @@
 | 52..59 | `u32 × 2` | `free_heap, min_heap` | 当前与历史最低空闲堆（字节） |
 | 60..63 | `u16 × 2` | `trainer_lo, trainer_hi` | 真机上报的功率范围下限/上限（W） |
 | 64..66 | `i8 × 3` | `trainer_rssi, ep0_rssi, ep1_rssi` | 上游真机、EP0、EP1 实时 RSSI（dBm，`-127` 表示无连接） |
-| 67 | `u8` | `fw_minor` | 固件次版本号（v3.5 为 `5`） |
+| 67 | `u8` | `fw_minor` | 固件次版本号（v3.6 为 `6`） |
 | 68..69 | `u16` | `last_ctrl_rtt_ms` | 最近一次真机控制指令往返延迟（ms） |
 | 70 | `u8` | `reset_reason` | 上次复位原因（`esp_reset_reason()`） |
 | 71 | `u8` | `btn_events` | 板载 BOOT 物理按键累计触发次数 |
@@ -167,6 +167,7 @@
 | `0x05` | 无 | 立即重连上游真机 |
 | `0x06` | 无 | 回放固件 24 条环形日志缓存（每 40 ms 推送 1 条 `HIST ...` 到 `ADMIN_LOG`） |
 | `0x07` | 无 | 启动 5 秒附近蓝牙设备扫描，通过 `ADMIN_LOG` 上报 `SCAN <rssi> <ftms> <name>` 与 `SCAN DONE <n>` |
+| `0x08` | 无 | 清零固件运行期收发与错误统计计数（`rx/tx/drop/ok/req/err/merged/lost/rtt/btn`），无需重启 |
 | `0x10` | 无 | 手动控台保活心跳（每 2 s 发送） |
 | `0x11` | `u16 watts` | 向真机下发手动 ERG 目标功率 |
 | `0x12` | `i16 wind, i16 grade, u8 crr, u8 cw` | 向真机下发手动 SIM 坡度模拟 |

@@ -218,8 +218,14 @@ vm.runInNewContext(jsSrc, sandbox);
   assert.strictEqual(byId.get('stOwner').textContent, 'EP0 (智骑)');
   assert(byId.get('mPowerZone').textContent.includes('Z5'));
   assert(byId.get('wkChart').childElementCount >= 5);
+  assert(byId.get('wkMeta').textContent.includes('TSS'));
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, CMD 0x06/0x07/0x11/0x1F, SCAN list, HUD, Zones, EP0 owner)');
+  // 6. Reset firmware counters button sends CMD 0x08
+  byId.get('btnResetCounters').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(writtenCmds[4], [0x08]);
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, CMD 0x06/0x07/0x08/0x11/0x1F, SCAN, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);
