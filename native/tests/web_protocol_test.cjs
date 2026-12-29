@@ -51,6 +51,7 @@ const custom = {
   synthCadenceRpm: 102,
   synthSpeed100: 4125,
   synthHrBpm: 168,
+  powerSmoothS: 3,
   powerScalePct: 135,
   powerOffsetW: -45,
   cadenceScalePct: 95,
@@ -133,6 +134,21 @@ assert.strictEqual(snap.np, 200);
 assert(Math.abs(snap.workKj - 12.0) < 0.01);
 assert.strictEqual(snap.avgCad, 90);
 assert(Math.abs(snap.distKm - 0.60) < 0.01);
+assert.strictEqual(snap.sampleRows, 60);
+const rideCsv = sess.toCsv().trim().split('\n');
+assert.strictEqual(rideCsv.length, 61);
+assert(rideCsv[0].includes('time_s,raw_w,out_w'));
+
+// 5b. BLE scan line parser & Markdown acceptance report
+assert.deepStrictEqual(app.parseScanLine('SCAN -56 1 Think XX01-1004014'), { rssi: -56, hasFtms: true, name: 'Think XX01-1004014' });
+assert.deepStrictEqual(app.parseScanLine('SCAN -70 0 Forerunner 255'), { rssi: -70, hasFtms: false, name: 'Forerunner 255' });
+assert.strictEqual(app.parseScanLine('SCAN DONE 2'), null);
+const md = app.buildAcceptanceMarkdown(
+  [{ id: 'QA-01', title: '连接测试' }],
+  { 'QA-01': { status: 'pass', note: '正常', snap: 'heap=160K' } },
+  st72, custom
+);
+assert(md.includes('QA-01') && md.includes('✅ 通过') && md.includes('heap=160K'));
 
 // 6. RSSI & CSV formatting
 assert.strictEqual(app.formatRssiText(-127).text, '—');

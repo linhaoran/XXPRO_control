@@ -10,7 +10,7 @@
 #define ADMIN_PROTO_VER 1
 #define ADMIN_STATE_LEN 72
 #define ADMIN_CONFIG_LEN 76
-#define ADMIN_FW_MINOR 3
+#define ADMIN_FW_MINOR 4
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 
@@ -38,6 +38,7 @@ typedef struct {
     uint8_t scope;
     uint8_t flags;
     uint8_t synth_hr_bpm;
+    uint8_t power_smooth_s;
     uint16_t synth_power_w;
     uint16_t synth_cadence_rpm;
     uint16_t synth_speed_100;
@@ -83,6 +84,14 @@ typedef struct {
     uint16_t last_event_1024;
 } cps_state_t;
 
+#define POWER_SMOOTH_MAX 40
+typedef struct {
+    int16_t buf[POWER_SMOOTH_MAX];
+    uint8_t head;
+    uint8_t count;
+    int32_t sum;
+} power_smoother_t;
+
 void config_defaults(xxpro_config_t *c);
 void config_sanitize(xxpro_config_t *c);
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]);
@@ -90,6 +99,7 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out);
 
 bool trainer_name_match(const uint8_t *raw, size_t n, const char *expected);
 bool trainer_name(const uint8_t *raw, size_t n);
+bool adv_extract_info(const uint8_t *raw, size_t n, char *name_out, size_t name_cap, bool *has_ftms);
 
 uint8_t validate(const policy_t *p, enum endpoint ep, const uint8_t *cmd, size_t n);
 uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum endpoint ep,
@@ -102,3 +112,5 @@ size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
 
 button_event_t button_step(button_state_t *b, bool pressed, int64_t now_ms);
 size_t pack_cps_measurement(cps_state_t *st, int16_t watts, uint16_t rpm2, uint32_t dt_ms, uint8_t pkt[8]);
+int16_t power_smooth_push(power_smoother_t *s, int16_t watts, uint8_t smooth_s);
+void power_smooth_reset(power_smoother_t *s);

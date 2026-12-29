@@ -1,0 +1,221 @@
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.resolve(__dirname, '..', '..');
+const htmlSrc = fs.readFileSync(path.join(root, 'docs', 'index.html'), 'utf8');
+const jsSrc = fs.readFileSync(path.join(root, 'docs', 'app.js'), 'utf8');
+
+// Build lightweight mock DOM covering every id/class/button in index.html
+class MockClassList {
+  constructor() { this.set = new Set(); }
+  add(...xs) { xs.forEach((x) => this.set.add(x)); }
+  remove(...xs) { xs.forEach((x) => this.set.delete(x)); }
+  toggle(x, force) {
+    const on = force !== undefined ? !!force : !this.set.has(x);
+    if (on) this.set.add(x); else this.set.delete(x);
+    return on;
+  }
+  contains(x) { return this.set.has(x); }
+}
+
+class MockEl {
+  constructor(tag, id) {
+    this.tagName = tag.toUpperCase();
+    this.id = id || '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.textContent = '';
+    this.innerHTML = '';
+    this.className = '';
+    this.classList = new MockClassList();
+    this.style = {};
+    this.dataset = {};
+    this.children = [];
+    this.listeners = {};
+    this.width = 0;
+    this.height = 0;
+  }
+  get childElementCount() { return this.children.length; }
+  get firstChild() { return this.children[0] || { textContent: '' }; }
+  get lastChild() { return this.children[this.children.length - 1] || { textContent: '' }; }
+  appendChild(c) { this.children.push(c); return c; }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  dispatch(ev, obj) {
+    for (const fn of this.listeners[ev] || []) fn(obj || { target: this });
+  }
+  click() { this.dispatch('click'); }
+  getBoundingClientRect() { return { width: 400, height: 185 }; }
+  getContext() {
+    return {
+      setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      stroke() {}, fillText() {}, save() {}, restore() {}, setLineDash() {}
+    };
+  }
+}
+
+const byId = new Map();
+for (const m of htmlSrc.matchAll(/<(\w+)([^>]*?)\bid="([^"]+)"([^>]*)>/g)) {
+  const el = new MockEl(m[1], m[3]);
+  const attrs = m[2] + ' ' + m[4];
+  const valM = attrs.match(/\bvalue="([^"]*)"/);
+  if (valM) el.value = valM[1];
+  if (/\bchecked\b/.test(attrs)) el.checked = true;
+  byId.set(m[3], el);
+}
+
+// Mock Web Bluetooth GATT server
+const proto = require(path.join(root, 'docs', 'app.js'));
+let serverCfg = proto.encodeConfig(proto.defaultConfig());
+const writtenCmds = [];
+const charListeners = {};
+
+function makeChar(uuid, readFn, writeFn) {
+  return {
+    uuid,
+    async readValue() { return readFn(); },
+    async writeValueWithResponse(u8) { writeFn(new Uint8Array(u8)); },
+    async startNotifications() {},
+    addEventListener(ev, fn) { (charListeners[uuid] = charListeners[uuid] || []).push(fn); }
+  };
+}
+
+function emitNotify(uuid, bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  for (const fn of charListeners[uuid] || []) fn({ target: { value: dv } });
+}
+
+function makeStateBytes(watts, rssi, rtt) {
+  const buf = new ArrayBuffer(72);
+  const dv = new DataView(buf);
+  dv.setUint8(0, 1); dv.setUint8(1, 2);
+  dv.setUint8(2, 0xff); dv.setUint8(3, 0xff);
+  dv.setUint32(4, 120, true);
+  dv.setUint16(8, 3200, true); dv.setUint16(10, 180, true); dv.setInt16(12, watts, true);
+  dv.setUint16(14, 3200, true); dv.setUint16(16, 180, true); dv.setInt16(18, watts, true);
+  dv.setUint8(20, 145); dv.setUint8(21, 5); dv.setUint16(22, 200, true);
+  dv.setUint32(52, 160000, true); dv.setUint32(56, 150000, true);
+  dv.setInt8(64, rssi); dv.setInt8(65, -60); dv.setInt8(66, -62);
+  dv.setUint8(67, 4); dv.setUint16(68, rtt, true); dv.setUint8(70, 1); dv.setUint8(71, 2);
+  return new Uint8Array(buf);
+}
+
+const gattChars = {
+  'f0debc9a-7856-3412-7856-341278560001': makeChar(
+    'f0debc9a-7856-3412-7856-341278560001',
+    () => new DataView(makeStateBytes(185, -55, 240).buffer),
+    () => {}
+  ),
+  'f0debc9a-7856-3412-7856-341278560002': makeChar(
+    'f0debc9a-7856-3412-7856-341278560002',
+    () => new DataView(serverCfg.buffer.slice(0)),
+    (u8) => { serverCfg = u8; }
+  ),
+  'f0debc9a-7856-3412-7856-341278560003': makeChar(
+    'f0debc9a-7856-3412-7856-341278560003',
+    () => new DataView(new ArrayBuffer(3)),
+    (u8) => { writtenCmds.push([...u8]); }
+  ),
+  'f0debc9a-7856-3412-7856-341278560004': makeChar(
+    'f0debc9a-7856-3412-7856-341278560004',
+    () => new DataView(new ArrayBuffer(0)),
+    () => {}
+  )
+};
+
+const storage = new Map();
+const mockBody = new MockEl('body', 'body');
+let requestedFilters = null;
+
+const sandbox = {
+  console, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+  TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, Date, Math, JSON,
+  Number, String, Boolean, Array, Object, Promise, Error, RegExp, parseFloat,
+  confirm: () => true,
+  Blob: class { constructor(parts) { this.parts = parts; } },
+  URL: { createObjectURL: () => 'blob:mock', revokeObjectURL() {} },
+  location: { protocol: 'https:' },
+  localStorage: {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v))
+  },
+  document: {
+    body: mockBody,
+    getElementById: (id) => byId.get(id) || null,
+    querySelectorAll: () => [],
+    createElement: (t) => new MockEl(t)
+  },
+  window: { devicePixelRatio: 1, addEventListener() {} },
+  navigator: {
+    bluetooth: {
+      async requestDevice(opts) {
+        requestedFilters = opts;
+        return {
+          name: 'XXPRO-CFG',
+          addEventListener() {},
+          gatt: {
+            connected: true,
+            async connect() {
+              return {
+                async getPrimaryService() {
+                  return { async getCharacteristic(u) { return gattChars[u]; } };
+                }
+              };
+            },
+            disconnect() {}
+          }
+        };
+      }
+    }
+  }
+};
+
+vm.runInNewContext(jsSrc, sandbox);
+
+(async () => {
+  // 1. Connect BLE & verify initial read + auto CMD 0x06 history replay
+  byId.get('btnConnect').click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.strictEqual(requestedFilters.filters[0].services[0], 'f0debc9a-7856-3412-7856-341278560000');
+  assert.strictEqual(byId.get('mOutWatts').textContent, 185);
+  assert(byId.get('stRssiTrainer').textContent.includes('-55 dBm'));
+  assert.strictEqual(byId.get('ssRtt').textContent, '240 ms');
+  assert.deepStrictEqual(writtenCmds[0], [0x06]);
+
+  // 2. Trigger BLE scan (CMD 0x07) and emit discovered FTMS device over ADMIN_LOG
+  byId.get('btnScanBle').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(writtenCmds[1], [0x07]);
+  emitNotify('f0debc9a-7856-3412-7856-341278560004', new TextEncoder().encode('SCAN -54 1 Think XX01-1004014'));
+  assert.strictEqual(byId.get('scanList').childElementCount, 1);
+
+  // 3. Send manual ERG 210W (CMD 0x11) and Emergency Unload (CMD 0x1F)
+  byId.get('inManErg').value = '210';
+  byId.get('btnSendErg').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(writtenCmds[2], [0x11, 210, 0]);
+  byId.get('btnEmergencyStop').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(writtenCmds[3], [0x1F]);
+
+  // 4. Toggle HUD fullscreen mode
+  byId.get('btnHudMode').click();
+  assert(mockBody.classList.contains('hud-mode'));
+  byId.get('btnHudMode').click();
+  assert(!mockBody.classList.contains('hud-mode'));
+
+  // 5. Push live state notification with 250W and verify DOM updates
+  emitNotify('f0debc9a-7856-3412-7856-341278560001', makeStateBytes(250, -61, 195));
+  assert.strictEqual(byId.get('mOutWatts').textContent, 250);
+  assert.strictEqual(byId.get('ssRtt').textContent, '195 ms');
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, CMD 0x06/0x07/0x11/0x1F, SCAN list, HUD)');
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

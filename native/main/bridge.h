@@ -11,6 +11,7 @@ extern policy_t policy;
 extern xxpro_config_t cfg;
 
 void trainer_scan(void);
+void trainer_discovery_start(void);
 void trainer_tick(void);
 void trainer_reset(void);
 void trainer_close(void);

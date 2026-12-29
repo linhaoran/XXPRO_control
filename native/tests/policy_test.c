@@ -171,8 +171,33 @@ int main(void) {
     assert(pack_cps_measurement(&cps, 0, 0, 1000, cps_pkt) == 8);
     assert(cps.crank_revs == 3 && cps.last_event_1024 == 2048);
 
+    // 8. ADV scanner info extraction (name + FTMS UUID16 detection)
+    uint8_t adv_ftms[] = { 2, 1, 6, 3, 3, 0x26, 0x18, 11, 9, 'X', 'X', 'P', 'R', 'O', '-', 'C', 'T', 'R', 'L' };
+    char scanned[24];
+    bool has_ftms = false;
+    assert(adv_extract_info(adv_ftms, sizeof(adv_ftms), scanned, sizeof(scanned), &has_ftms));
+    assert(has_ftms && strcmp(scanned, "XXPRO-CTRL") == 0);
+    uint8_t adv_other[] = { 2, 1, 6, 6, 9, 'F', 'R', '2', '5', '5' };
+    assert(adv_extract_info(adv_other, sizeof(adv_other), scanned, sizeof(scanned), &has_ftms));
+    assert(!has_ftms && strcmp(scanned, "FR255") == 0);
+
+    // 9. Power smoothing window (4 Hz moving average + window shrink reset)
+    power_smoother_t sm = {0};
+    assert(power_smooth_push(&sm, 180, 0) == 180);
+    assert(power_smooth_push(&sm, 100, 1) == 100);
+    assert(power_smooth_push(&sm, 200, 1) == 150);
+    assert(power_smooth_push(&sm, 100, 1) == 133);
+    assert(power_smooth_push(&sm, 200, 1) == 150);
+    // 5th sample evicts 100 -> window [200,100,200,300] avg = 200
+    assert(power_smooth_push(&sm, 300, 1) == 200);
+    // Config encode/decode preserves power_smooth_s and clamps > 10
+    cfg.sim.power_smooth_s = 15;
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(dec.sim.power_smooth_s == 10);
+
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);
-    puts("PASS: policy, clamp, modes, reverse-ERG, sim/scale, HR, NVS codec, button, CPS");
+    puts("PASS: policy, clamp, modes, reverse-ERG, sim/scale, HR, NVS codec, button, CPS, scan, smooth");
     return 0;
 }

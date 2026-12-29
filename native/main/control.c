@@ -63,6 +63,7 @@ void config_sanitize(xxpro_config_t *c) {
     c->sim.synth_speed_100 = (uint16_t)clamp_int(c->sim.synth_speed_100, 0, 10000);
     if (c->sim.synth_hr_bpm > 220) c->sim.synth_hr_bpm = 220;
     if (c->sim.synth_hr_bpm > 0 && c->sim.synth_hr_bpm < 35) c->sim.synth_hr_bpm = 35;
+    if (c->sim.power_smooth_s > 10) c->sim.power_smooth_s = 10;
     c->sim.power_scale_pct = (uint16_t)clamp_int(c->sim.power_scale_pct, 25, 300);
     c->sim.power_offset_w = (int16_t)clamp_int(c->sim.power_offset_w, -200, 200);
     c->sim.cadence_scale_pct = (uint16_t)clamp_int(c->sim.cadence_scale_pct, 50, 200);
@@ -88,6 +89,7 @@ void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
     put16u(out + 16, c->sim.synth_cadence_rpm);
     put16u(out + 18, c->sim.synth_speed_100);
     out[20] = c->sim.synth_hr_bpm;
+    out[21] = c->sim.power_smooth_s;
     put16u(out + 22, c->sim.power_scale_pct);
     put16u(out + 24, (uint16_t)c->sim.power_offset_w);
     put16u(out + 26, c->sim.cadence_scale_pct);
@@ -113,6 +115,7 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
     out->sim.synth_cadence_rpm = le16u(in + 16);
     out->sim.synth_speed_100 = le16u(in + 18);
     out->sim.synth_hr_bpm = in[20];
+    out->sim.power_smooth_s = in[21];
     out->sim.power_scale_pct = le16u(in + 22);
     out->sim.power_offset_w = le16s(in + 24);
     out->sim.cadence_scale_pct = le16u(in + 26);
@@ -141,6 +144,36 @@ bool trainer_name_match(const uint8_t *a, size_t n, const char *expected) {
 
 bool trainer_name(const uint8_t *a, size_t n) {
     return trainer_name_match(a, n, "Think XX01-1004014");
+}
+
+bool adv_extract_info(const uint8_t *a, size_t n, char *name_out, size_t name_cap, bool *has_ftms) {
+    if (has_ftms) *has_ftms = false;
+    if (name_out && name_cap) name_out[0] = '\0';
+    bool got_name = false;
+    while (n && a[0] && a[0] < n) {
+        size_t len = a[0];
+        uint8_t type = a[1];
+        if ((type == 0x08 || type == 0x09) && len > 1 && name_out && name_cap > 1) {
+            size_t copy = len - 1;
+            if (copy >= name_cap) copy = name_cap - 1;
+            size_t out_i = 0;
+            for (size_t i = 0; i < copy; i++) {
+                uint8_t ch = a[2 + i];
+                if (ch >= 32 && ch <= 126) name_out[out_i++] = (char)ch;
+            }
+            name_out[out_i] = '\0';
+            if (out_i > 0) got_name = true;
+        } else if ((type == 0x02 || type == 0x03) && len >= 3 && has_ftms) {
+            for (size_t i = 2; i + 1 <= len; i += 2) {
+                if (a[i] == 0x26 && a[i + 1] == 0x18) *has_ftms = true;
+            }
+        } else if (type == 0x16 && len >= 3 && has_ftms) {
+            if (a[2] == 0x26 && a[3] == 0x18) *has_ftms = true;
+        }
+        n -= len + 1;
+        a += len + 1;
+    }
+    return got_name;
 }
 
 uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum endpoint ep,
@@ -356,4 +389,31 @@ size_t pack_cps_measurement(cps_state_t *st, int16_t watts, uint16_t rpm2, uint3
     put16u(pkt + 4, st ? st->crank_revs : 0u);
     put16u(pkt + 6, st ? st->last_event_1024 : 0u);
     return 8;
+}
+
+void power_smooth_reset(power_smoother_t *s) {
+    if (!s) return;
+    s->head = 0;
+    s->count = 0;
+    s->sum = 0;
+}
+
+int16_t power_smooth_push(power_smoother_t *s, int16_t watts, uint8_t smooth_s) {
+    if (!s || smooth_s == 0) return watts;
+    uint8_t win = (uint8_t)(smooth_s * 4u); // 4 Hz FTMS telemetry
+    if (win > POWER_SMOOTH_MAX) win = POWER_SMOOTH_MAX;
+    if (s->count > win) {
+        // Window shrank: reset cleanly to avoid stale sum
+        power_smooth_reset(s);
+    }
+    if (s->count == win) {
+        s->sum -= s->buf[s->head];
+    } else {
+        s->count++;
+    }
+    s->buf[s->head] = watts;
+    s->sum += watts;
+    s->head = (uint8_t)((s->head + 1u) % win);
+    int32_t avg = (s->sum >= 0) ? ((s->sum + s->count / 2) / s->count) : ((s->sum - s->count / 2) / s->count);
+    return (int16_t)clamp_int(avg, 0, 2000);
 }

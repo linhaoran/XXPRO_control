@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.3)
+/* XX PRO Web Bluetooth PWA Console (v3.4)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -124,6 +124,7 @@ function defaultConfig() {
     synthCadenceRpm: 85,
     synthSpeed100: 3000,
     synthHrBpm: 0,
+    powerSmoothS: 0,
     powerScalePct: 100,
     powerOffsetW: 0,
     cadenceScalePct: 100,
@@ -151,6 +152,7 @@ function decodeConfig(dv) {
     synthCadenceRpm: dv.getUint16(16, true),
     synthSpeed100: dv.getUint16(18, true),
     synthHrBpm: dv.getUint8(20),
+    powerSmoothS: dv.getUint8(21),
     powerScalePct: dv.getUint16(22, true),
     powerOffsetW: dv.getInt16(24, true),
     cadenceScalePct: dv.getUint16(26, true),
@@ -179,6 +181,7 @@ function encodeConfig(c) {
   dv.setUint16(16, c.synthCadenceRpm, true);
   dv.setUint16(18, c.synthSpeed100, true);
   dv.setUint8(20, c.synthHrBpm & 0xff);
+  dv.setUint8(21, (c.powerSmoothS || 0) & 0xff);
   dv.setUint16(22, c.powerScalePct, true);
   dv.setInt16(24, c.powerOffsetW, true);
   dv.setUint16(26, c.cadenceScalePct, true);
@@ -220,7 +223,35 @@ function parseWorkoutPlan(text) {
   return steps;
 }
 
-// Ride Session Analytics (duration, avg/max power, 30s Normalized Power, kJ, cadence, distance)
+function parseScanLine(text) {
+  const m = /^SCAN\s+(-?\d+)\s+([01])\s+(.+)$/.exec(String(text || '').trim());
+  if (!m) return null;
+  return { rssi: Number(m[1]), hasFtms: m[2] === '1', name: m[3].trim() };
+}
+
+function buildAcceptanceMarkdown(qaItems, qaRecords, state, cfgObj) {
+  const lines = [
+    '# XX PRO 实机验收报告',
+    `- 导出时间: ${new Date().toISOString()}`,
+    `- 芯片/版本: ${state ? `${CHIP_NAMES[state.chip] || 'ESP32'} v3.${state.fwMinor}` : '未连接'}`,
+    `- 目标真机: \`${cfgObj.trainerName}\` | 可控端: \`${cfgObj.ctrlName}\``,
+    `- 安全策略: 上限 ${cfgObj.powerMax}W / ±${(cfgObj.gradeLimit / 100).toFixed(2)}% (${cfgObj.limitAction ? 'Clamp' : 'Reject'})`,
+    '',
+    '| 编号 | 验收项 | 结论 | 备注 | 现场快照 |',
+    '|---|---|---|---|---|'
+  ];
+  const labels = { pass: '✅ 通过', fail: '❌ 异常', skip: '⏭ 跳过' };
+  for (const item of qaItems) {
+    const r = qaRecords[item.id] || {};
+    const status = labels[r.status] || '⬜ 未测';
+    const note = (r.note || '').replace(/\|/g, '\\|');
+    const snap = (r.snap || '—').replace(/\|/g, '\\|');
+    lines.push(`| ${item.id} | ${item.title} | ${status} | ${note} | ${snap} |`);
+  }
+  return lines.join('\n');
+}
+
+// Ride Session Analytics (duration, avg/max power, 30s Normalized Power, kJ, cadence, distance, 1Hz CSV rows)
 function createSessionTracker() {
   let active = false;
   let elapsedS = 0;
@@ -229,9 +260,10 @@ function createSessionTracker() {
   let sumCad = 0, cadSamples = 0, maxCad = 0;
   let distKm = 0;
   let lastTickMs = 0;
-  const win30 = []; // 1s power samples for 30s rolling average
+  const win30 = [];
   let winAccS = 0;
   let npSum4 = 0, npCount = 0;
+  const rows = [];
 
   function reset() {
     elapsedS = 0; samples = 0;
@@ -239,6 +271,7 @@ function createSessionTracker() {
     sumCad = 0; cadSamples = 0; maxCad = 0;
     distKm = 0; lastTickMs = 0;
     win30.length = 0; winAccS = 0; npSum4 = 0; npCount = 0;
+    rows.length = 0;
   }
 
   function push(st, nowMs) {
@@ -272,9 +305,24 @@ function createSessionTracker() {
       if (win30.length === 30) {
         let s = 0;
         for (let i = 0; i < 30; i++) s += win30[i];
-        const avg30 = s / 30;
-        npSum4 += Math.pow(avg30, 4);
+        npSum4 += Math.pow(s / 30, 4);
         npCount++;
+      }
+      if (rows.length < 14400) {
+        rows.push([
+          Math.floor(elapsedS),
+          st.rawWatts || 0,
+          w,
+          ((st.rawRpm2 || 0) / 2).toFixed(1),
+          cad.toFixed(1),
+          ((st.rawSpeed100 || 0) / 100).toFixed(2),
+          spdKmh.toFixed(2),
+          st.outHr || 0,
+          st.activeMode || 0,
+          st.activeErgW || 0,
+          ((st.activeGrade100 || 0) / 100).toFixed(2),
+          st.trainerRssi !== undefined ? st.trainerRssi : -127
+        ].join(','));
       }
     }
   }
@@ -289,14 +337,19 @@ function createSessionTracker() {
       avgW, maxW, np,
       workKj: workJ / 1000,
       avgCad, maxCad: Math.round(maxCad),
-      distKm
+      distKm,
+      sampleRows: rows.length
     };
+  }
+
+  function toCsv() {
+    return '\ufefftime_s,raw_w,out_w,raw_cad,out_cad,raw_spd,out_spd,hr_bpm,mode,target_w,grade_pct,rssi\n' + rows.join('\n');
   }
 
   return {
     setActive(v) { active = !!v; if (!active) lastTickMs = 0; },
     isActive() { return active; },
-    reset, push, snapshot
+    reset, push, snapshot, toCsv
   };
 }
 
@@ -305,7 +358,7 @@ if (typeof module !== 'undefined' && module.exports) {
     STATE_MIN_LEN, STATE_LEN, CFG_LEN,
     decodeState, decodeConfig, encodeConfig, defaultConfig,
     createSerialQueue, formatRssiText, formatCsvRow,
-    parseWorkoutPlan, createSessionTracker
+    parseWorkoutPlan, parseScanLine, buildAcceptanceMarkdown, createSessionTracker
   };
 }
 
@@ -330,6 +383,142 @@ if (typeof document !== 'undefined') {
   let lastState = null;
   const logs = [];
   const MAX_LOGS = 2000;
+  const scannedDevices = [];
+  let audioCtx = null;
+
+  const QA_ITEMS = [
+    { id: 'QA-01', title: '控制台连接 XXPRO-CFG 与历史日志回放' },
+    { id: 'QA-02', title: '上游真机 Think XX01-1004014 自动发现并在线' },
+    { id: 'QA-03', title: '智骑 App 连接 EP0 并正常显示功率/踏频/速度' },
+    { id: 'QA-04', title: 'MyWhoosh 连接 EP1 并完成 ERG 阶梯调阻' },
+    { id: 'QA-05', title: '同机双开（智骑 + MyWhoosh）数据同步一致' },
+    { id: 'QA-06', title: 'SIM 坡度测试与超限 Clamp 钳位策略生效' },
+    { id: 'QA-07', title: '对 App 模拟/缩放及断电重启恢复直通防呆' },
+    { id: 'QA-08', title: '网页手动直控 + 一键卸阻 + 断连 6 秒看门狗' },
+    { id: 'QA-09', title: '板载 BOOT 物理按键（短按锁阻 / 双击卸阻 / 长按恢复）' },
+    { id: 'QA-10', title: '脱离电脑独立供电长骑（≥ 15 分钟无掉线、堆内存稳定）' }
+  ];
+
+  function loadQaRecords() {
+    try { return JSON.parse(localStorage.getItem('xxpro_qa_v1') || '{}'); }
+    catch { return {}; }
+  }
+  function saveQaRecords(obj) {
+    try { localStorage.setItem('xxpro_qa_v1', JSON.stringify(obj)); } catch {}
+  }
+
+  function playBeep(freq, durMs) {
+    if (!$('chkWkBeep') || !$('chkWkBeep').checked) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + durMs / 1000);
+    } catch {}
+  }
+
+  function renderScanList() {
+    const box = $('scanList');
+    if (!box) return;
+    box.innerHTML = '';
+    for (const dev of scannedDevices) {
+      const row = document.createElement('div');
+      row.className = 'scan-item';
+      const left = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = dev.name;
+      left.appendChild(strong);
+      if (dev.hasFtms) {
+        const pill = document.createElement('span');
+        pill.className = 'pill-ftms';
+        pill.textContent = 'FTMS';
+        left.appendChild(pill);
+      }
+      const sm = document.createElement('small');
+      sm.textContent = `${dev.rssi} dBm`;
+      left.appendChild(sm);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn sm primary';
+      btn.textContent = '设为目标';
+      btn.addEventListener('click', () => {
+        $('inTrainerName').value = dev.name;
+        cfg.trainerName = dev.name;
+        writeConfig();
+      });
+      row.appendChild(left);
+      row.appendChild(btn);
+      box.appendChild(row);
+    }
+  }
+
+  function renderQaList() {
+    const box = $('qaList');
+    if (!box) return;
+    const recs = loadQaRecords();
+    let doneCount = 0;
+    box.innerHTML = '';
+    for (const item of QA_ITEMS) {
+      const r = recs[item.id] || {};
+      if (r.status) doneCount++;
+      const div = document.createElement('div');
+      div.className = 'qa-item' + (r.status ? ` st-${r.status}` : '');
+
+      const head = document.createElement('div');
+      head.className = 'qa-head';
+      const title = document.createElement('strong');
+      title.textContent = `${item.id} · ${item.title}`;
+      const btns = document.createElement('div');
+      btns.className = 'btn-row';
+      for (const [st, lbl, cls] of [['pass', '通过', 'primary'], ['fail', '异常', 'danger'], ['skip', '跳过', '']]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn sm ${r.status === st ? cls : ''}`;
+        b.textContent = lbl;
+        b.addEventListener('click', () => {
+          const all = loadQaRecords();
+          const snap = lastState
+            ? `up=${lastState.uptimeS}s heap=${Math.round(lastState.freeHeap / 1024)}K drop=${lastState.drops} err=${lastState.errors} rssi=${lastState.trainerRssi} rtt=${lastState.lastCtrlRttMs}ms`
+            : '离线标记';
+          all[item.id] = { status: st, note: (all[item.id] && all[item.id].note) || '', snap, at: new Date().toISOString() };
+          saveQaRecords(all);
+          renderQaList();
+          toast(`${item.id} 已标记为「${lbl}」`);
+        });
+        btns.appendChild(b);
+      }
+      head.appendChild(title);
+      head.appendChild(btns);
+
+      const meta = document.createElement('div');
+      meta.className = 'qa-meta';
+      meta.textContent = r.snap ? `快照: ${r.snap}` : '尚未记录现场快照';
+
+      const noteIn = document.createElement('input');
+      noteIn.type = 'text';
+      noteIn.placeholder = '备注（例如：180W 阻力体感明显 / 坡度 5% 正常钳位至 3%）';
+      noteIn.value = r.note || '';
+      noteIn.addEventListener('change', () => {
+        const all = loadQaRecords();
+        all[item.id] = { ...(all[item.id] || {}), note: noteIn.value.trim() };
+        saveQaRecords(all);
+      });
+
+      div.appendChild(head);
+      div.appendChild(meta);
+      div.appendChild(noteIn);
+      box.appendChild(div);
+    }
+    $('qaSummaryBadge').textContent = `${doneCount} / ${QA_ITEMS.length} 已完成`;
+  }
 
   const chartPts = [];
   const CHART_MAX = 180;
@@ -394,6 +583,16 @@ if (typeof document !== 'undefined') {
   }
 
   function appendLog(text) {
+    const sc = parseScanLine(text);
+    if (sc) {
+      const idx = scannedDevices.findIndex((d) => d.name === sc.name);
+      if (idx >= 0) scannedDevices[idx] = sc;
+      else scannedDevices.push(sc);
+      scannedDevices.sort((a, b) => (b.hasFtms - a.hasFtms) || (b.rssi - a.rssi));
+      renderScanList();
+    } else if (/^SCAN DONE/i.test(text)) {
+      toast(`扫描完成，发现 ${scannedDevices.length} 台蓝牙设备`);
+    }
     const now = new Date();
     const ts = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
     const tag = classifyLog(text);
@@ -672,6 +871,8 @@ if (typeof document !== 'undefined') {
     $('lblSynthSpd').textContent = `${(cfg.synthSpeed100 / 100).toFixed(1)} km/h`;
     $('inSynthHr').value = cfg.synthHrBpm;
     $('lblSynthHr').textContent = cfg.synthHrBpm > 0 ? `${cfg.synthHrBpm} bpm` : '关闭';
+    $('inSmoothS').value = cfg.powerSmoothS || 0;
+    $('lblSmoothS').textContent = (cfg.powerSmoothS || 0) > 0 ? `${cfg.powerSmoothS} 秒平滑` : '0 秒 (关闭)';
 
     $('chkJitter').checked = !!(cfg.simFlags & SIM_FLAG_JITTER);
     $('chkAutoSpeed').checked = !!(cfg.simFlags & SIM_FLAG_AUTO_SPEED);
@@ -712,6 +913,7 @@ if (typeof document !== 'undefined') {
     cfg.synthCadenceRpm = Number($('inSynthCad').value);
     cfg.synthSpeed100 = Number($('inSynthSpd').value);
     cfg.synthHrBpm = Number($('inSynthHr').value);
+    cfg.powerSmoothS = Number($('inSmoothS').value);
     cfg.simFlags =
       ($('chkJitter').checked ? SIM_FLAG_JITTER : 0) |
       ($('chkAutoSpeed').checked ? SIM_FLAG_AUTO_SPEED : 0) |
@@ -797,8 +999,16 @@ if (typeof document !== 'undefined') {
         renderConfigToUI();
         appendLog(`MANUAL SIM grade=${(g / 100).toFixed(2)}%`);
       } else if (cmd === 0x06) {
-        appendLog('HIST [0s] BOOT v3.3.0 rst=1');
+        appendLog('HIST [0s] BOOT v3.4.0 rst=1');
         appendLog('HIST [12s] LIVE FTMS caps=2008 lo=0 hi=1500');
+      } else if (cmd === 0x07) {
+        scannedDevices.length = 0;
+        renderScanList();
+        appendLog('SCAN START 5s');
+        setTimeout(() => appendLog('SCAN -56 1 Think XX01-1004014'), 250);
+        setTimeout(() => appendLog('SCAN -71 1 Wahoo KICKR DEMO'), 550);
+        setTimeout(() => appendLog('SCAN -64 0 Forerunner 255'), 800);
+        setTimeout(() => appendLog('SCAN DONE 3'), 1000);
       } else if (cmd === 0x02) {
         cfg = defaultConfig();
         renderConfigToUI();
@@ -881,13 +1091,16 @@ if (typeof document !== 'undefined') {
     wkTimer = setInterval(() => {
       elapsed++;
       stepLeft--;
+      if (stepLeft >= 1 && stepLeft <= 3) playBeep(660, 90);
       if (stepLeft <= 0) {
         stepIdx++;
         if (stepIdx >= steps.length) {
+          playBeep(1040, 260);
           stopWorkout(true);
           toast('ERG 间歇训练已完成并自动卸阻！');
           return;
         }
+        playBeep(880, 160);
         stepLeft = steps[stepIdx].sec;
         pushStep(steps[stepIdx]);
       }
@@ -1018,7 +1231,7 @@ if (typeof document !== 'undefined') {
         queueLen: 0, disconnects: 0, freeHeap: 164800, minHeap: 149200,
         trainerLo: 0, trainerHi: 1500,
         trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
-        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 3,
+        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 4,
         lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents
       });
     }, 500);
@@ -1133,12 +1346,24 @@ if (typeof document !== 'undefined') {
 
   $('btnClearChart').addEventListener('click', () => { chartPts.length = 0; drawChart(); });
 
+  $('btnHudMode').addEventListener('click', () => {
+    const on = document.body.classList.toggle('hud-mode');
+    $('btnHudMode').textContent = on ? '退出全屏' : '全屏仪表';
+    drawChart();
+  });
+
   $('btnSessToggle').addEventListener('click', () => {
     const next = !session.isActive();
     session.setActive(next);
     $('btnSessToggle').textContent = next ? '暂停记录' : '开始记录';
     $('btnSessToggle').className = next ? 'btn warn sm' : 'btn primary sm';
     toast(next ? '已开始骑行会话统计' : '已暂停会话统计');
+  });
+  $('btnSessCsv').addEventListener('click', () => {
+    const snap = session.snapshot();
+    if (!snap.sampleRows) { toast('暂无骑行采样，请先点「开始记录」'); return; }
+    downloadFile(`xxpro-ride-${Date.now()}.csv`, session.toCsv(), 'text/csv;charset=utf-8');
+    toast(`已导出 ${snap.sampleRows} 秒骑行 CSV`);
   });
   $('btnSessReset').addEventListener('click', () => {
     session.reset();
@@ -1183,6 +1408,7 @@ if (typeof document !== 'undefined') {
   $('inSynthCad').addEventListener('input', (e) => $('lblSynthCad').textContent = `${e.target.value} rpm`);
   $('inSynthSpd').addEventListener('input', (e) => $('lblSynthSpd').textContent = `${(e.target.value / 100).toFixed(1)} km/h`);
   $('inSynthHr').addEventListener('input', (e) => $('lblSynthHr').textContent = Number(e.target.value) > 0 ? `${e.target.value} bpm` : '关闭');
+  $('inSmoothS').addEventListener('input', (e) => $('lblSmoothS').textContent = Number(e.target.value) > 0 ? `${e.target.value} 秒平滑` : '0 秒 (关闭)');
   $('inScaleW').addEventListener('input', (e) => $('lblScaleW').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
   $('inOffW').addEventListener('input', (e) => $('lblOffW').textContent = `${Number(e.target.value) >= 0 ? '+' : ''}${e.target.value} W`);
   $('inScaleCad').addEventListener('input', (e) => $('lblScaleCad').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
@@ -1347,6 +1573,23 @@ if (typeof document !== 'undefined') {
   });
 
   $('btnReplayLog').addEventListener('click', () => sendCmd([0x06], '正在拉取板卡历史日志'));
+  $('btnScanBle').addEventListener('click', () => {
+    scannedDevices.length = 0;
+    renderScanList();
+    sendCmd([0x07], '正在扫描附近蓝牙设备 (5秒)...');
+  });
+  $('btnQaExportMd').addEventListener('click', () => {
+    const md = buildAcceptanceMarkdown(QA_ITEMS, loadQaRecords(), lastState, cfg);
+    downloadFile(`xxpro-acceptance-${Date.now()}.md`, md, 'text/markdown;charset=utf-8');
+    toast('已导出 Markdown 实机验收报告');
+  });
+  $('btnQaReset').addEventListener('click', () => {
+    if (confirm('确认清空全部实机验收记录？')) {
+      saveQaRecords({});
+      renderQaList();
+      toast('验收记录已清空');
+    }
+  });
   $('logFilter').addEventListener('input', rerenderLogs);
   $('btnPauseLog').addEventListener('click', () => {
     logPaused = !logPaused;
@@ -1389,6 +1632,7 @@ if (typeof document !== 'undefined') {
 
   renderConfigToUI();
   renderProfiles();
+  renderQaList();
   renderSessionUI(null);
   drawChart();
 

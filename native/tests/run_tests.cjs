@@ -68,12 +68,12 @@ function prepControlForConstexpr() {
   let h = fs.readFileSync(path.join(root, 'native/main/control.h'), 'utf8')
     .replace(/#pragma once/g, '')
     .replace(/#include .*/g, '')
-    .replace(/^(void|bool|uint8_t|uint16_t|size_t|button_event_t)\s+(config_|trainer_|validate|process_|estimate_|transform_|button_|pack_)/gm, 'constexpr $1 $2');
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|trainer_|adv_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2');
 
   let c = fs.readFileSync(path.join(root, 'native/main/control.c'), 'utf8')
     .replace(/#include .*/g, '')
     .replace(/^static\s+/gm, 'constexpr ')
-    .replace(/^(void|bool|uint8_t|uint16_t|size_t|button_event_t)\s+(config_|trainer_|validate|process_|estimate_|transform_|button_|pack_)/gm, 'constexpr $1 $2')
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|trainer_|adv_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2')
     .replace(/static const /g, 'constexpr ')
     .replace(/\(bike_sample_t\)\{0\}/g, 'bike_sample_t{}')
     .replace(/memset\(c,\s*0,\s*sizeof\(\*c\)\)/g, '*c = xxpro_config_t{}')
@@ -98,6 +98,7 @@ try {
   execFileSync(process.execPath, ['--check', path.join(root, 'docs/app.js')], { stdio: 'inherit' });
   execFileSync(process.execPath, ['--check', path.join(root, 'docs/sw.js')], { stdio: 'inherit' });
   execFileSync(process.execPath, [path.join(root, 'native/tests/web_protocol_test.cjs')], { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(root, 'native/tests/web_ui_smoke.cjs')], { stdio: 'inherit' });
 
   // 2. Generate adv_test C file
   const advC = execFileSync(process.execPath, [path.join(root, 'native/tests/adv_test.cjs')], { cwd: root, encoding: 'utf8' });

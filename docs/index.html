@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.3</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.4</small>
       </div>
     </div>
     <div class="top-actions">
@@ -34,6 +34,7 @@
     <button class="tab" data-tab="appsim">对 App 模拟</button>
     <button class="tab" data-tab="manual">对骑行台直控</button>
     <button class="tab" data-tab="logs">日志与设备</button>
+    <button class="tab" data-tab="qa">实机验收</button>
   </nav>
 
   <main class="container">
@@ -42,7 +43,10 @@
       <div class="card">
         <h2>
           实时遥测（转发输出 vs 真机原始）
-          <span id="liveModeBadge" class="badge">等待连接</span>
+          <div class="btn-row">
+            <button id="btnHudMode" class="btn sm">全屏仪表</button>
+            <span id="liveModeBadge" class="badge">等待连接</span>
+          </div>
         </h2>
         <div class="metrics-grid">
           <div class="metric">
@@ -85,7 +89,7 @@
         </div>
       </div>
 
-      <div class="grid-2">
+      <div class="grid-2" id="liveExtraGrid">
         <div class="card">
           <h2>连接拓扑与信号强度 (RSSI)</h2>
           <div class="stat-kv">
@@ -118,6 +122,7 @@
           骑行会话统计与数据核对
           <div class="btn-row">
             <button id="btnSessToggle" class="btn primary sm">开始记录</button>
+            <button id="btnSessCsv" class="btn blue sm">导出骑行 CSV</button>
             <button id="btnSessReset" class="btn sm">重置</button>
           </div>
         </h2>
@@ -133,7 +138,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="cardSysHealth">
         <h2>系统健康与收发统计（同步串口 STAT）</h2>
         <div class="stat-kv">
           <div class="kv"><span>芯片 / 运行时长</span><b id="stUptime">—</b></div>
@@ -294,7 +299,11 @@
       </div>
 
       <div class="card" id="cardScale">
-        <h2>b. 真机数据缩放与偏置</h2>
+        <h2>b. 真机数据缩放、偏置与功率平滑</h2>
+        <div class="field">
+          <label>功率滚动平滑窗口（0=原始瞬时，常用 3s） <b id="lblSmoothS">0 秒 (关闭)</b></label>
+          <input id="inSmoothS" type="range" min="0" max="10" step="1" value="0">
+        </div>
         <div class="grid-2">
           <div class="field">
             <label>功率倍率 <b id="lblScaleW">1.00x (100%)</b></label>
@@ -424,6 +433,10 @@
         <div class="btn-row">
           <button id="btnWkStart" class="btn primary">启动 ERG 间歇训练</button>
           <button id="btnWkStop" class="btn danger" disabled>停止并卸阻</button>
+          <label class="toggle" style="margin:0;padding:6px 10px">
+            <span>3-2-1 提示音</span>
+            <input id="chkWkBeep" type="checkbox" checked>
+          </label>
         </div>
       </div>
 
@@ -484,7 +497,10 @@
         <h2>设备名称、状态灯与持久化</h2>
         <div class="grid-2">
           <div class="field">
-            <label>目标骑行台名称（同时作为 EP0 广播名）</label>
+            <label>
+              目标骑行台名称（同时作为 EP0 广播名）
+              <button type="button" id="btnScanBle" class="btn sm blue">扫描附近骑行台 (5s)</button>
+            </label>
             <input id="inTrainerName" type="text" maxlength="22" value="Think XX01-1004014">
           </div>
           <div class="field">
@@ -492,6 +508,7 @@
             <input id="inCtrlName" type="text" maxlength="19" value="XXPRO-CTRL">
           </div>
         </div>
+        <div id="scanList" class="scan-list"></div>
         <div class="field">
           <label>板载 LED 亮度（0 = 关闭，C3 非零即开启蓝灯） <b id="lblLed">26</b></label>
           <input id="inLed" type="range" min="0" max="255" step="1" value="26">
@@ -510,6 +527,22 @@
           <div class="kv"><span>板载 BOOT 键 · 连续双击</span><b>紧急卸阻 + 重连真机</b></div>
           <div class="kv"><span>板载 BOOT 键 · 长按 5 秒</span><b>清除 NVS 恢复出厂并重启</b></div>
         </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: HARDWARE ACCEPTANCE CHECKLIST -->
+    <section id="tab-qa" class="tab-panel">
+      <div class="card">
+        <h2>
+          实机验收向导与报告生成
+          <div class="btn-row">
+            <span id="qaSummaryBadge" class="badge">0 / 10 已完成</span>
+            <button id="btnQaExportMd" class="btn primary sm">导出验收报告 (MD)</button>
+            <button id="btnQaReset" class="btn sm">清空记录</button>
+          </div>
+        </h2>
+        <p class="hint">按顺序逐项点击「通过 / 异常 / 跳过」，系统会自动抓拍点击瞬间的板卡堆内存、RSSI、丢包和 RTT 快照，结束后一键导出 Markdown 验收报告。</p>
+        <div id="qaList"></div>
       </div>
     </section>
   </main>

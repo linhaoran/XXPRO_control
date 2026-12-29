@@ -14,11 +14,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: JS syntax & Web Bluetooth protocol tests
+      - name: JS syntax, Web Bluetooth protocol & E2E mock UI tests
         run: |
           node --check docs/app.js
           node --check docs/sw.js
           node native/tests/web_protocol_test.cjs
+          node native/tests/web_ui_smoke.cjs
       - name: C11 control policy & LED state machine tests
         run: |
           gcc -std=c11 -Wall -Wextra -Werror -Inative/main native/main/control.c native/tests/policy_test.c -o /tmp/policy_test

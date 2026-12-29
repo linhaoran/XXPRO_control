@@ -56,6 +56,7 @@ static uint8_t boot_reset_reason;
 static uint8_t btn_event_count;
 static button_state_t boot_btn;
 static cps_state_t cps_state;
+static power_smoother_t pwr_smooth;
 
 #define LOG_RING_CAP 24
 #define LOG_LINE_CAP 80
@@ -400,6 +401,7 @@ static void disconnect_downstream(void) {
 static void stop_bridge_eps(void) {
     online = false;
     clear_control();
+    power_smooth_reset(&pwr_smooth);
     memset(&stats.raw, 0, sizeof(stats.raw));
     memset(&stats.out, 0, sizeof(stats.out));
     for (int i = 0; i < 2; i++) {
@@ -539,6 +541,11 @@ static void handle_admin_cmd(const uint8_t *buf, size_t len) {
         } else {
             replay_rem = 0;
         }
+        admin_cmd_ack(cmd, 0);
+        return;
+    }
+    if (cmd == 0x07) {
+        trainer_discovery_start();
         admin_cmd_ack(cmd, 0);
         return;
     }
@@ -847,10 +854,13 @@ void bridge_notify(bool status, const uint8_t *raw, size_t len) {
         stats.raw.watts = (int16_t)(raw[6] | ((uint16_t)raw[7] << 8));
         stats.raw.hr_bpm = 0;
 
+        bike_sample_t smoothed = stats.raw;
+        smoothed.watts = power_smooth_push(&pwr_smooth, stats.raw.watts, cfg.sim.power_smooth_s);
+
         for (int i = 0; i < 2; i++) {
             bool is_synth = (cfg.sim.mode == SIM_SYNTHETIC) && ((cfg.sim.scope & (1u << i)) != 0);
             if (is_synth) continue; // handled by 4 Hz synthetic generator
-            send_ftms_data_to_ep(i, &stats.raw, stats.frames);
+            send_ftms_data_to_ep(i, &smoothed, stats.frames);
         }
         return;
     }
@@ -1243,7 +1253,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.3.0 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.4.0 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

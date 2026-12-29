@@ -9,6 +9,11 @@ static bool scanning, connecting, live, closing;
 static int64_t deadline, last_bad_fmt;
 static int8_t last_rssi = -127;
 
+#define DISCOVERY_MAX 16
+static bool disc_mode;
+static uint8_t disc_seen[DISCOVERY_MAX][6];
+static unsigned disc_cnt;
+
 static int gap_cb(struct ble_gap_event *, void *);
 static int read_cb(uint16_t, const struct ble_gatt_error *, struct ble_gatt_attr *, void *);
 static int desc_cb(uint16_t, const struct ble_gatt_error *, uint16_t, const struct ble_gatt_dsc *, void *);
@@ -24,7 +29,7 @@ static int checked(int rc) { return rc ? fail(rc) : 0; }
 
 void trainer_reset(void) {
     link_id = NO_LINK;
-    scanning = connecting = live = closing = false;
+    scanning = connecting = live = closing = disc_mode = false;
     deadline = millis() + 1500;
     last_rssi = -127;
     policy = (policy_t){0};
@@ -121,8 +126,21 @@ static int svc_cb(uint16_t c, const struct ble_gatt_error *err, const struct ble
     return checked(ble_gattc_disc_all_chrs(c, svc_start, svc_end, chr_cb, NULL));
 }
 
-static void found(const ble_addr_t *a, const uint8_t *raw, size_t n) {
-    if (!scanning || !trainer_name_match(raw, n, cfg.trainer_name)) return;
+static void report_discovered(const ble_addr_t *a, int8_t rssi, const uint8_t *raw, size_t n) {
+    if (!disc_mode || disc_cnt >= DISCOVERY_MAX) return;
+    char nm[24];
+    bool has_ftms = false;
+    if (!adv_extract_info(raw, n, nm, sizeof(nm), &has_ftms)) return;
+    for (unsigned i = 0; i < disc_cnt; i++) {
+        if (!memcmp(disc_seen[i], a->val, 6)) return;
+    }
+    memcpy(disc_seen[disc_cnt++], a->val, 6);
+    bridge_log("SCAN %d %u %s", (int)rssi, has_ftms ? 1u : 0u, nm);
+}
+
+static void found(const ble_addr_t *a, int8_t rssi, const uint8_t *raw, size_t n) {
+    if (disc_mode) report_discovered(a, rssi, raw, n);
+    if (!scanning || disc_mode || !trainer_name_match(raw, n, cfg.trainer_name)) return;
     ble_addr_t peer = *a;
     scanning = false;
     if (ble_gap_disc_cancel()) { trainer_reset(); return; }
@@ -134,15 +152,19 @@ static void found(const ble_addr_t *a, const uint8_t *raw, size_t n) {
 static int gap_cb(struct ble_gap_event *e, void *arg) {
     switch (e->type) {
     case BLE_GAP_EVENT_DISC:
-        found(&e->disc.addr, e->disc.data, e->disc.length_data);
+        found(&e->disc.addr, e->disc.rssi, e->disc.data, e->disc.length_data);
         break;
 #if MYNEWT_VAL(BLE_EXT_ADV)
     case BLE_GAP_EVENT_EXT_DISC:
-        found(&e->ext_disc.addr, e->ext_disc.data, e->ext_disc.length_data);
+        found(&e->ext_disc.addr, e->ext_disc.rssi, e->ext_disc.data, e->ext_disc.length_data);
         break;
 #endif
     case BLE_GAP_EVENT_DISC_COMPLETE:
         scanning = false;
+        if (disc_mode) {
+            disc_mode = false;
+            bridge_log("SCAN DONE %u", disc_cnt);
+        }
         break;
     case BLE_GAP_EVENT_CONNECT:
         connecting = false;
@@ -198,12 +220,29 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
 }
 
 void trainer_scan(void) {
-    if (scanning || connecting || link_id != NO_LINK) return;
+    if (scanning || disc_mode || connecting || link_id != NO_LINK) return;
     struct ble_gap_disc_params p = { .itvl = 96, .window = 72, .passive = 0, .filter_duplicates = 0 };
     scanning = true;
     int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, 10000, &p, gap_cb, NULL);
     if (rc) { scanning = false; ESP_LOGW(TAG, "scan %d", rc); }
     deadline = millis() + 1500;
+}
+
+void trainer_discovery_start(void) {
+    if (connecting) return;
+    if (scanning) ble_gap_disc_cancel();
+    disc_mode = true;
+    disc_cnt = 0;
+    struct ble_gap_disc_params p = { .itvl = 96, .window = 72, .passive = 0, .filter_duplicates = 0 };
+    scanning = true;
+    int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, 5000, &p, gap_cb, NULL);
+    if (rc) {
+        scanning = false;
+        disc_mode = false;
+        bridge_log("SCAN ERR %d", rc);
+    } else {
+        bridge_log("SCAN START 5s");
+    }
 }
 
 void trainer_tick(void) {
