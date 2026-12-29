@@ -1,0 +1,32 @@
+name: Regression Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: JS syntax & Web Bluetooth protocol tests
+        run: |
+          node --check docs/app.js
+          node --check docs/sw.js
+          node native/tests/web_protocol_test.cjs
+      - name: C11 control policy & LED state machine tests
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -Inative/main native/main/control.c native/tests/policy_test.c -o /tmp/policy_test
+          /tmp/policy_test
+          gcc -std=c11 -Wall -Wextra -Werror -Inative/main native/tests/light_test.c -o /tmp/light_test
+          /tmp/light_test
+          node native/tests/adv_test.cjs > /tmp/adv_test.c
+          gcc -std=c11 -Wall -Wextra -Werror -Inative/main native/main/control.c /tmp/adv_test.c -o /tmp/adv_test
+          /tmp/adv_test
+          node native/tests/led_spi_test.cjs > /tmp/led_spi_test.cpp
+          g++ -std=c++20 -fsyntax-only /tmp/led_spi_test.cpp

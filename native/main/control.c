@@ -154,7 +154,7 @@ uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum e
     if (ep == CONTROL) {
         if (cfg->ctrl_mode == CTRL_MODE_LOCKED || cfg->ctrl_mode == CTRL_MODE_WEB) return 5;
     } else if (ep == ADMIN) {
-        if (cfg->ctrl_mode != CTRL_MODE_WEB && out[0] != 0x01 && out[0] != 0x08) return 5;
+        if (cfg->ctrl_mode != CTRL_MODE_WEB && out[0] != 0x00 && out[0] != 0x01 && out[0] != 0x08) return 5;
     }
 
     if (out[0] && !p->granted) return 5;

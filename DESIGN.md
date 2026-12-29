@@ -1,4 +1,4 @@
-# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.1）
+# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.2）
 
 本文档定义智骑 XX-Pro 骑行台控制器（ESP32-S3 / ESP32-C3，ESP-IDF 5.5 + NimBLE）升级版的整体架构、蓝牙 GATT 管理协议、控制权仲裁策略、双向数据模拟机制以及 GitHub Pages Web Bluetooth PWA 控制台设计。
 
@@ -104,7 +104,7 @@
   - `...0003` **`ADMIN_CMD`** (`WRITE | NOTIFY`)：系统操作与上行手动控台指令，通知回包 `[0x80, cmd_id, rc]`
   - `...0004` **`ADMIN_LOG`** (`NOTIFY`)：实时 UTF-8 协议/事件日志行（最长 96 字节，如 `TX 05 c800`、`RX 800501 ok`、`DISC ep=1 r=531`）
 
-### 4.1 `ADMIN_STATE` 帧布局（64 字节，Version = 1）
+### 4.1 `ADMIN_STATE` 帧布局（68 字节，Version = 1，向后兼容 64 字节）
 
 | 偏移 | 类型 | 字段 | 说明 |
 |---:|---|---|---|
@@ -125,6 +125,8 @@
 | 50..51 | `u8, u8` | `queue_len, disconnects` | 队列深度、真机断线次数 |
 | 52..59 | `u32 × 2` | `free_heap, min_heap` | 当前与历史最低空闲堆（字节） |
 | 60..63 | `u16 × 2` | `trainer_lo, trainer_hi` | 真机上报的功率范围下限/上限（W） |
+| 64..66 | `i8 × 3` | `trainer_rssi, ep0_rssi, ep1_rssi` | 上游真机、EP0、EP1 实时 RSSI（dBm，`-127` 表示无连接） |
+| 67 | `u8` | `fw_minor` | 固件次版本号（v3.2 为 `2`） |
 
 ### 4.2 `ADMIN_CONFIG` 帧布局（76 字节，Version = 1）
 
@@ -159,6 +161,7 @@
 | `0x03` | 无 | 300 ms 后重启芯片 |
 | `0x04` | 无 | 主动断开下游 EP0/EP1，迫使骑行 App 重新发现 `0x2ACC` |
 | `0x05` | 无 | 立即重连上游真机 |
+| `0x06` | 无 | 回放固件 24 条环形日志缓存（每 40 ms 推送 1 条 `HIST ...` 到 `ADMIN_LOG`） |
 | `0x10` | 无 | 手动控台保活心跳（每 2 s 发送） |
 | `0x11` | `u16 watts` | 向真机下发手动 ERG 目标功率 |
 | `0x12` | `i16 wind, i16 grade, u8 crr, u8 cw` | 向真机下发手动 SIM 坡度模拟 |

@@ -67,11 +67,14 @@ int main(void) {
     uint8_t res50[] = { 4, 50 };
     assert(process_control_cmd(&p, &cfg, ADMIN, res50, 2, out, &clamped) == 0);
 
-    // Safety stop/reset from ADMIN always allowed even after leaving CTRL_MODE_WEB
+    // Safety request-control/stop/reset from ADMIN always allowed even after leaving CTRL_MODE_WEB
     cfg.ctrl_mode = CTRL_MODE_EP1;
-    uint8_t rst[] = { 1 }, stop[] = { 8, 1 };
+    uint8_t req0[] = { 0 }, rst[] = { 1 }, stop[] = { 8, 1 };
+    assert(process_control_cmd(&p, &cfg, ADMIN, req0, 1, out, &clamped) == 0);
     assert(process_control_cmd(&p, &cfg, ADMIN, rst, 1, out, &clamped) == 0);
     assert(process_control_cmd(&p, &cfg, ADMIN, stop, 2, out, &clamped) == 0);
+    // Non-safety ADMIN write (ERG) rejected outside CTRL_MODE_WEB
+    assert(process_control_cmd(&p, &cfg, ADMIN, erg200, 3, out, &clamped) == 5);
 
     // Locked mode rejects CONTROL
     cfg.ctrl_mode = CTRL_MODE_LOCKED;

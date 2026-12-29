@@ -44,6 +44,13 @@ static int64_t admin_hb_ms;
 static int64_t reboot_at_ms;
 static uint32_t sim_seq;
 
+#define LOG_RING_CAP 24
+#define LOG_LINE_CAP 80
+static char log_ring[LOG_RING_CAP][LOG_LINE_CAP];
+static unsigned log_head, log_count;
+static unsigned replay_pos, replay_rem;
+static int8_t cached_rssi[3] = { -127, -127, -127 }; // [0]=trainer, [1]=ep0, [2]=ep1
+
 static struct command {
     uint8_t raw[7];
     uint8_t n;
@@ -79,7 +86,7 @@ static enum endpoint role(uint16_t c) {
 }
 
 void bridge_log(const char *fmt, ...) {
-    char buf[96];
+    char buf[64];
     va_list ap;
     va_start(ap, fmt);
     int len = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -87,6 +94,12 @@ void bridge_log(const char *fmt, ...) {
     if (len <= 0) return;
     if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;
     ESP_LOGI(TAG, "%s", buf);
+
+    // Store in ring buffer with uptime prefix for post-connect replay
+    snprintf(log_ring[log_head], LOG_LINE_CAP, "[%us] %s", (unsigned)(millis() / 1000), buf);
+    log_head = (log_head + 1u) % LOG_RING_CAP;
+    if (log_count < LOG_RING_CAP) log_count++;
+
     if (ep[ADMIN].conn != NO_LINK && ep[ADMIN].admin_log) {
         struct os_mbuf *m = ble_hs_mbuf_from_flat(buf, (uint16_t)len);
         if (m) ble_gatts_notify_custom(ep[ADMIN].conn, admin_log_h, m);
@@ -217,6 +230,10 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     put32(out + 56, (uint32_t)esp_get_minimum_free_heap_size());
     put16(out + 60, policy.lo);
     put16(out + 62, policy.hi);
+    out[64] = (uint8_t)cached_rssi[0];
+    out[65] = (uint8_t)cached_rssi[1];
+    out[66] = (uint8_t)cached_rssi[2];
+    out[67] = ADMIN_FW_MINOR;
 }
 
 static void admin_cmd_ack(uint8_t cmd, uint8_t rc) {
@@ -318,6 +335,12 @@ static int configure(unsigned i) {
             }
             response = original_rsp;
             response_len = sizeof(original_rsp);
+        } else if (i == 1 && cfg.sim.synth_hr_bpm > 0 && adv_len + 2 <= sizeof(adv)) {
+            // Expose standard BLE Heart Rate Service (0x180D) alongside FTMS when HR sim is active
+            memmove(adv + 9, adv + 7, len + 2);
+            adv[3] = 5;
+            adv[7] = 0x0d; adv[8] = 0x18;
+            adv_len += 2;
         }
     }
 
@@ -351,6 +374,8 @@ static void disconnect_downstream(void) {
 static void stop_bridge_eps(void) {
     online = false;
     clear_control();
+    memset(&stats.raw, 0, sizeof(stats.raw));
+    memset(&stats.out, 0, sizeof(stats.out));
     for (int i = 0; i < 2; i++) {
         if (ep[i].configured && ble_gap_ext_adv_active(i)) ble_gap_ext_adv_stop(i);
         if (ep[i].conn != NO_LINK) ble_gap_terminate(ep[i].conn, BLE_ERR_REM_USER_CONN_TERM);
@@ -466,6 +491,17 @@ static void handle_admin_cmd(const uint8_t *buf, size_t len) {
         admin_cmd_ack(cmd, 0);
         return;
     }
+    if (cmd == 0x06) {
+        // Start paced replay of buffered boot/event logs to ADMIN_LOG
+        if (log_count) {
+            replay_pos = (log_head + LOG_RING_CAP - log_count) % LOG_RING_CAP;
+            replay_rem = log_count;
+        } else {
+            replay_rem = 0;
+        }
+        admin_cmd_ack(cmd, 0);
+        return;
+    }
     if (cmd == 0x10) {
         // Keepalive heartbeat
         admin_cmd_ack(cmd, 0);
@@ -547,6 +583,7 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
 
             bool name0_chg = strcmp(cfg.trainer_name, next.trainer_name) != 0;
             bool name1_chg = strcmp(cfg.ctrl_name, next.ctrl_name) != 0;
+            bool hr_adv_chg = (cfg.sim.synth_hr_bpm > 0) != (next.sim.synth_hr_bpm > 0);
             bool leaving_web = (cfg.ctrl_mode == CTRL_MODE_WEB && next.ctrl_mode != CTRL_MODE_WEB);
             bool mode_chg = (cfg.ctrl_mode != next.ctrl_mode);
 
@@ -559,7 +596,7 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
                 configure(0);
                 if (trainer_is_live() || trainer_joining()) trainer_close();
             }
-            if (name1_chg) configure(1);
+            if (name1_chg || hr_adv_chg) configure(1);
             ensure_online_state();
             advertise();
             bridge_log("CFG mode=%u lim=%u/%u/%u sim=%u",
@@ -668,6 +705,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
             if (!web_manual_active) clear_control();
             if (owned && trainer_is_live()) trainer_close();
         } else if (id == ADMIN) {
+            replay_rem = 0;
             safety_unload_web_manual("admin disconnected -> unload", false);
         }
         break;
@@ -731,7 +769,7 @@ static void send_ftms_data_to_ep(int i, const bike_sample_t *raw, uint32_t seq) 
     bike_sample_t out_s;
     uint8_t pkt[9];
     size_t plen = transform_bike_data(&cfg, (enum endpoint)i, raw, seq, &out_s, pkt);
-    if (i == CONTROL) stats.out = out_s;
+    if (i == CONTROL || !(cfg.sim.scope & 0x02u)) stats.out = out_s;
     if (ep[i].conn == NO_LINK || !ep[i].notify) return;
     struct os_mbuf *m = ble_hs_mbuf_from_flat(pkt, (uint16_t)plen);
     int rc = m ? ble_gatts_notify_custom(ep[i].conn, data_h, m) : BLE_HS_ENOMEM;
@@ -921,6 +959,31 @@ static void tick(struct ble_npl_event *event) {
         }
     }
 
+    // Paced history log replay (1 line per 40 ms tick)
+    if (replay_rem && ep[ADMIN].conn != NO_LINK && ep[ADMIN].admin_log) {
+        char hist[LOG_LINE_CAP + 8];
+        int hlen = snprintf(hist, sizeof(hist), "HIST %s", log_ring[replay_pos]);
+        if (hlen > 0) {
+            if (hlen >= (int)sizeof(hist)) hlen = (int)sizeof(hist) - 1;
+            struct os_mbuf *m = ble_hs_mbuf_from_flat(hist, (uint16_t)hlen);
+            if (m) ble_gatts_notify_custom(ep[ADMIN].conn, admin_log_h, m);
+        }
+        replay_pos = (replay_pos + 1u) % LOG_RING_CAP;
+        replay_rem--;
+    }
+
+    // Poll BLE RSSI every 2s for trainer and downstream endpoints
+    static int64_t next_rssi;
+    if (now >= next_rssi) {
+        next_rssi = now + 2000;
+        cached_rssi[0] = trainer_rssi();
+        for (int i = 0; i < 2; i++) {
+            int8_t r = -127;
+            if (ep[i].conn != NO_LINK && ble_gap_conn_rssi(ep[i].conn, &r) == 0) cached_rssi[i + 1] = r;
+            else cached_rssi[i + 1] = -127;
+        }
+    }
+
     // 2 Hz Admin state push
     static int64_t next_admin;
     if (ep[ADMIN].conn != NO_LINK && ep[ADMIN].admin_state && now >= next_admin) {
@@ -1031,7 +1094,7 @@ static void on_sync(void) {
     bridge_online();
 #else
     ensure_online_state();
-    trainer_scan();
+    if (cfg.sys_flags & SYS_FLAG_AUTO_RECONNECT) trainer_scan();
 #endif
     ble_npl_callout_reset(&timer, ble_npl_time_ms_to_ticks32(40));
 }
@@ -1053,7 +1116,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    ESP_LOGI(TAG, "XXPRO v3.1 summary / 30s + WebBLE Admin");
+    ESP_LOGI(TAG, "XXPRO v3.2.0 summary / 30s + WebBLE Admin");
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

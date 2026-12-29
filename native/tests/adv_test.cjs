@@ -4,24 +4,30 @@ const bytes = h => [...Buffer.from(h, 'hex')].join(',');
 const start = src.indexOf('uint8_t adv[31];');
 const end = src.indexOf('struct os_mbuf *m = ble_hs_mbuf_from_flat(adv');
 if (start < 0 || end < 0) throw new Error('ADV section markers not found in main.c');
+const body = src.slice(start, end);
 console.log(`#include <stdint.h>
 #include <string.h>
 #include <assert.h>
 #include "control.h"
-int main(void) {
+static void check_all(int hr_on) {
   xxpro_config_t cfg;
   config_defaults(&cfg);
+  if (hr_on) cfg.sim.synth_hr_bpm = 150;
   for (unsigned i = 0; i < 3; i++) {
-${src.slice(start, end)}
+${body}
     if (i == 0) {
       uint8_t x[] = {${bytes('020106070326181618181813095468696e6b20585830312d31303034303134')}};
       uint8_t y[] = {${bytes('11079ecadc240ee5a9e093f3a3b5c1fe406e06162618012000')}};
       assert(adv_len == sizeof x && response_len == sizeof y && !memcmp(x, adv, sizeof x) && !memcmp(y, response, sizeof y));
     }
-    if (i == 1) {
+    if (i == 1 && !hr_on) {
       uint8_t x[] = {${bytes('020106030326180b09585850524f2d4354524c')}};
       uint8_t y[] = {${bytes('06162618012000')}};
       assert(adv_len == sizeof x && response_len == sizeof y && !memcmp(x, adv, sizeof x) && !memcmp(y, response, sizeof y));
+    }
+    if (i == 1 && hr_on) {
+      uint8_t x[] = {${bytes('020106050326180d180b09585850524f2d4354524c')}};
+      assert(adv_len == sizeof x && !memcmp(x, adv, sizeof x));
     }
     if (i == 2) {
       assert(adv_len == 28 && response_len == 11);
@@ -29,5 +35,9 @@ ${src.slice(start, end)}
       assert(!memcmp(response + 2, "XXPRO-CFG", 9));
     }
   }
+}
+int main(void) {
+  check_all(0);
+  check_all(1);
   return 0;
 }`);

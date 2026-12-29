@@ -1,0 +1,138 @@
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const root = path.resolve(__dirname, '..', '..');
+const app = require(path.join(root, 'docs', 'app.js'));
+const ctrlH = fs.readFileSync(path.join(root, 'native', 'main', 'control.h'), 'utf8');
+
+// 1. Verify C header constants match JS codec constants
+function parseDefine(name) {
+  const m = ctrlH.match(new RegExp(`#define\\s+${name}\\s+(\\d+)`));
+  assert(m, `Missing #define ${name} in control.h`);
+  return Number(m[1]);
+}
+assert.strictEqual(app.STATE_LEN, parseDefine('ADMIN_STATE_LEN'), 'STATE_LEN mismatch');
+assert.strictEqual(app.CFG_LEN, parseDefine('ADMIN_CONFIG_LEN'), 'CFG_LEN mismatch');
+
+// 2. Verify manifest.json is valid PWA manifest & every $('id') in app.js exists in index.html
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'manifest.json'), 'utf8'));
+assert(manifest.name && manifest.start_url === './index.html' && Array.isArray(manifest.icons));
+
+const htmlSrc = fs.readFileSync(path.join(root, 'docs', 'index.html'), 'utf8');
+const jsSrc = fs.readFileSync(path.join(root, 'docs', 'app.js'), 'utf8');
+const htmlIds = new Set([...htmlSrc.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+for (const m of jsSrc.matchAll(/\$\('([^']+)'\)/g)) {
+  assert(htmlIds.has(m[1]), `Missing HTML id="${m[1]}" referenced by app.js`);
+}
+for (const m of jsSrc.matchAll(/data-tab="([^"]+)"/g)) {
+  assert(htmlIds.has('tab-' + m[1]), `Missing tab panel id="tab-${m[1]}"`);
+}
+
+// 3. Config binary codec round-trip (defaults + extreme values)
+const def = app.defaultConfig();
+const defBytes = app.encodeConfig(def);
+assert.strictEqual(defBytes.length, app.CFG_LEN);
+assert.deepStrictEqual(app.decodeConfig(new DataView(defBytes.buffer)), def);
+
+const custom = {
+  ctrlMode: 3,
+  limitAction: 1,
+  sysFlags: 0x07,
+  powerMax: 1850,
+  gradeLimit: 1500,
+  staleTimeoutMs: 12000,
+  ledLevel: 255,
+  simMode: 2,
+  simScope: 2,
+  simFlags: 0x0f,
+  synthPowerW: 345,
+  synthCadenceRpm: 102,
+  synthSpeed100: 4125,
+  synthHrBpm: 168,
+  powerScalePct: 135,
+  powerOffsetW: -45,
+  cadenceScalePct: 95,
+  speedScalePct: 108,
+  trainerName: 'Think XX01-9999999',
+  ctrlName: 'XXPRO-CUSTOM-1'
+};
+const cBytes = app.encodeConfig(custom);
+assert.deepStrictEqual(app.decodeConfig(new DataView(cBytes.buffer)), custom);
+// Wrong protocol version rejected
+cBytes[0] = 99;
+assert.strictEqual(app.decodeConfig(new DataView(cBytes.buffer)), null);
+
+// 4. State binary codec: v3.1 (64B backward compatibility) & v3.2 (68B with RSSI + fwMinor)
+const buf64 = new ArrayBuffer(64);
+const dv64 = new DataView(buf64);
+dv64.setUint8(0, 1);
+dv64.setUint8(1, 1); // S3
+dv64.setUint8(2, 0b11111011);
+dv64.setUint8(3, 0b01111010);
+dv64.setUint32(4, 3661, true);
+dv64.setInt16(12, 220, true);
+dv64.setInt16(18, 264, true);
+dv64.setUint8(20, 152);
+dv64.setUint8(21, 17);
+dv64.setInt16(24, -250, true);
+dv64.setUint32(52, 180000, true);
+const st64 = app.decodeState(dv64);
+assert.strictEqual(st64.chip, 1);
+assert.strictEqual(st64.trainerRssi, -127);
+assert.strictEqual(st64.fwMinor, 1);
+assert.strictEqual(st64.activeGrade100, -250);
+assert.strictEqual(st64.webManual, true);
+
+const buf68 = new ArrayBuffer(68);
+new Uint8Array(buf68).set(new Uint8Array(buf64));
+const dv68 = new DataView(buf68);
+dv68.setInt8(64, -57);
+dv68.setInt8(65, -71);
+dv68.setInt8(66, -86);
+dv68.setUint8(67, 2);
+const st68 = app.decodeState(dv68);
+assert.strictEqual(st68.trainerRssi, -57);
+assert.strictEqual(st68.ep0Rssi, -71);
+assert.strictEqual(st68.ep1Rssi, -86);
+assert.strictEqual(st68.fwMinor, 2);
+
+// 5. RSSI & CSV formatting
+assert.strictEqual(app.formatRssiText(-127).text, '—');
+assert.strictEqual(app.formatRssiText(-57).cls, 'rssi-good');
+assert.strictEqual(app.formatRssiText(-72).cls, 'rssi-mid');
+assert.strictEqual(app.formatRssiText(-88).cls, 'rssi-bad');
+assert.strictEqual(
+  app.formatCsvRow({ iso: '2026-12-29T00:00:00Z', tag: 'TX', text: 'say "hi"' }),
+  '"2026-12-29T00:00:00Z","TX","say ""hi"""'
+);
+
+// 6. GATT serial queue guarantees non-overlapping execution even across failures
+(async () => {
+  const q = app.createSerialQueue();
+  const order = [];
+  const p1 = q(async () => {
+    order.push('1-start');
+    await new Promise((r) => setTimeout(r, 15));
+    order.push('1-end');
+    return 'ok1';
+  });
+  const p2 = q(async () => {
+    order.push('2-start');
+    throw new Error('boom');
+  });
+  const p3 = q(async () => {
+    order.push('3-start');
+    order.push('3-end');
+    return 'ok3';
+  });
+  assert.strictEqual(await p1, 'ok1');
+  await assert.rejects(p2, /boom/);
+  assert.strictEqual(await p3, 'ok3');
+  assert.deepStrictEqual(order, ['1-start', '1-end', '2-start', '3-start', '3-end']);
+  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B state, 76B config, RSSI, CSV, GATT queue)');
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.1)
+/* XX PRO Web Bluetooth PWA Console (v3.2)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -10,7 +10,8 @@ const ADMIN_CMD_UUID   = 'f0debc9a-7856-3412-7856-341278560003';
 const ADMIN_LOG_UUID   = 'f0debc9a-7856-3412-7856-341278560004';
 
 const PROTO_VER = 1;
-const STATE_LEN = 64;
+const STATE_MIN_LEN = 64;
+const STATE_LEN = 68;
 const CFG_LEN = 76;
 
 const SYS_FLAG_AUTO_RECONNECT = 0x01;
@@ -41,9 +42,10 @@ function encodeFixedStr(bytes, offset, len, str) {
 }
 
 function decodeState(dv) {
-  if (dv.byteLength < STATE_LEN) return null;
+  if (dv.byteLength < STATE_MIN_LEN) return null;
   const f1 = dv.getUint8(2);
   const f2 = dv.getUint8(3);
+  const hasExt = dv.byteLength >= STATE_LEN;
   return {
     ver: dv.getUint8(0),
     chip: dv.getUint8(1),
@@ -88,7 +90,11 @@ function decodeState(dv) {
     freeHeap: dv.getUint32(52, true),
     minHeap: dv.getUint32(56, true),
     trainerLo: dv.getUint16(60, true),
-    trainerHi: dv.getUint16(62, true)
+    trainerHi: dv.getUint16(62, true),
+    trainerRssi: hasExt ? dv.getInt8(64) : -127,
+    ep0Rssi: hasExt ? dv.getInt8(65) : -127,
+    ep1Rssi: hasExt ? dv.getInt8(66) : -127,
+    fwMinor: hasExt ? dv.getUint8(67) : 1
   };
 }
 
@@ -172,10 +178,31 @@ function encodeConfig(c) {
   return u8;
 }
 
-// Export codec for Node.js verification if run outside browser
+function createSerialQueue() {
+  let tail = Promise.resolve();
+  return function enqueue(fn) {
+    const run = tail.then(fn, fn);
+    tail = run.catch(() => {});
+    return run;
+  };
+}
+
+function formatRssiText(rssi) {
+  if (rssi <= -120 || rssi > 0) return { text: '—', cls: '' };
+  if (rssi >= -65) return { text: `${rssi} dBm (极好)`, cls: 'rssi-good' };
+  if (rssi >= -80) return { text: `${rssi} dBm (良好)`, cls: 'rssi-mid' };
+  return { text: `${rssi} dBm (偏弱)`, cls: 'rssi-bad' };
+}
+
+function formatCsvRow(l) {
+  return `"${l.iso}","${l.tag}","${String(l.text).replace(/"/g, '""')}"`;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    STATE_LEN, CFG_LEN, decodeState, decodeConfig, encodeConfig, defaultConfig
+    STATE_MIN_LEN, STATE_LEN, CFG_LEN,
+    decodeState, decodeConfig, encodeConfig, defaultConfig,
+    createSerialQueue, formatRssiText, formatCsvRow
   };
 }
 
@@ -185,22 +212,67 @@ if (typeof document !== 'undefined') {
 
   let bleDev = null;
   let chars = {};
+  const enqueueGatt = createSerialQueue();
   let demoMode = false;
   let demoTimer = null;
   let hbTimer = null;
   let rampTimer = null;
+  let rampTickTimer = null;
   let logPaused = false;
+  let prevWebManual = false;
 
   let cfg = defaultConfig();
   let lastState = null;
   const logs = [];
   const MAX_LOGS = 2000;
 
+  // Rolling 90-second chart history (2 Hz => 180 points)
+  const chartPts = [];
+  const CHART_MAX = 180;
+
   let demoState = {
     uptimeS: 0, rxFrames: 0, txEp0: 0, txEp1: 0, ok: 3, req: 3,
     activeMode: 5, activeErgW: 160, activeGrade100: 0, activeResLevel: 20,
     webManual: false
   };
+
+  const BUILTIN_PROFILES = [
+    {
+      id: 'builtin-daily',
+      name: '日常双开（500W / ±10% 钳位）',
+      desc: 'EP1 控阻 · 超限自动钳位 · 真实直通',
+      builtin: true,
+      patch: { ctrlMode: 0, limitAction: 1, powerMax: 500, gradeLimit: 1000, simMode: 0, synthHrBpm: 0 }
+    },
+    {
+      id: 'builtin-strict',
+      name: '保守安全（500W / ±3% 拒绝）',
+      desc: 'EP1 控阻 · 超限拒绝 · 真实直通',
+      builtin: true,
+      patch: { ctrlMode: 0, limitAction: 0, powerMax: 500, gradeLimit: 300, simMode: 0, synthHrBpm: 0 }
+    },
+    {
+      id: 'builtin-desk',
+      name: '桌面无真机联调（180W / 88rpm / 142bpm）',
+      desc: '纯模拟 + 无真机离线广播 + 心率服务 + 自然波动',
+      builtin: true,
+      patch: {
+        ctrlMode: 0, simMode: 2, simScope: 3,
+        simFlags: SIM_FLAG_JITTER | SIM_FLAG_AUTO_SPEED | SIM_FLAG_OFFLINE_ALLOW,
+        synthPowerW: 180, synthCadenceRpm: 88, synthHrBpm: 142
+      }
+    }
+  ];
+
+  function loadUserProfiles() {
+    try {
+      return JSON.parse(localStorage.getItem('xxpro_profiles_v1') || '[]');
+    } catch { return []; }
+  }
+
+  function saveUserProfiles(list) {
+    try { localStorage.setItem('xxpro_profiles_v1', JSON.stringify(list)); } catch {}
+  }
 
   function toast(msg) {
     const el = $('toast');
@@ -212,8 +284,7 @@ if (typeof document !== 'undefined') {
 
   function classifyLog(text) {
     const head = (text.split(/\s+/)[0] || '').toUpperCase();
-    if (['TX', 'RX', 'REJECT', 'CLAMP', 'ERR', 'WARN', 'MANUAL', 'CFG'].includes(head)) return head;
-    if (head === 'DISC' || head === 'LINK' || head === 'TRAINER') return 'INFO';
+    if (['TX', 'RX', 'REJECT', 'CLAMP', 'ERR', 'WARN', 'MANUAL', 'CFG', 'HIST'].includes(head)) return head;
     return 'INFO';
   }
 
@@ -244,6 +315,78 @@ if (typeof document !== 'undefined') {
     const box = $('logBox');
     box.innerHTML = '';
     logs.slice(-400).forEach(renderLogLine);
+  }
+
+  function drawChart() {
+    const canvas = $('liveChart');
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.round(rect.width * dpr);
+    const h = Math.round(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const W = rect.width, H = rect.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const padL = 36, padR = 10, padT = 12, padB = 20;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    let maxW = 300;
+    for (const p of chartPts) {
+      if (p.outW > maxW) maxW = p.outW;
+      if (p.rawW > maxW) maxW = p.rawW;
+    }
+    maxW = Math.ceil(maxW / 50) * 50;
+
+    // Horizontal grid & W labels
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.fillStyle = '#6e849d';
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (plotH * i) / 4;
+      const val = Math.round(maxW * (1 - i / 4));
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(W - padR, y);
+      ctx.stroke();
+      ctx.fillText(String(val), 4, y + 4);
+    }
+
+    if (chartPts.length < 2) {
+      ctx.fillStyle = '#6e849d';
+      ctx.fillText('等待数据...', padL + 10, padT + plotH / 2);
+      return;
+    }
+
+    const plotLine = (getter, maxVal, color, dash) => {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = dash ? 1.5 : 2;
+      if (dash) ctx.setLineDash(dash);
+      ctx.beginPath();
+      const startIdx = Math.max(0, CHART_MAX - chartPts.length);
+      for (let i = 0; i < chartPts.length; i++) {
+        const x = padL + ((startIdx + i) / (CHART_MAX - 1)) * plotW;
+        const v = Math.max(0, Math.min(maxVal, getter(chartPts[i])));
+        const y = padT + plotH * (1 - v / maxVal);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    plotLine((p) => p.cad, 160, '#ffb648', [3, 3]);
+    plotLine((p) => p.rawW, maxW, '#38a8ff', [5, 4]);
+    plotLine((p) => p.outW, maxW, '#38f2b7', null);
   }
 
   function setConnBadge(kind, text) {
@@ -282,7 +425,13 @@ if (typeof document !== 'undefined') {
   }
 
   function renderState(st) {
+    // Auto-sync config if firmware reverted webManual (e.g. watchdog timeout)
+    if (prevWebManual && !st.webManual && chars.cfg && !demoMode) {
+      refreshConfigFromDevice();
+    }
+    prevWebManual = st.webManual;
     lastState = st;
+
     $('mOutWatts').textContent = st.outWatts;
     $('mRawWatts').textContent = st.rawWatts;
     $('mOutCad').textContent = (st.outRpm2 / 2).toFixed(1);
@@ -294,6 +443,16 @@ if (typeof document !== 'undefined') {
 
     $('stTrainer').textContent = st.trainerLive ? (st.stale ? '在线(断流)' : '在线')
       : (st.joining ? '连接中...' : (st.offlineSim ? '离线模拟中' : '搜索中'));
+
+    const trRssi = formatRssiText(st.trainerRssi);
+    const trEl = $('stRssiTrainer');
+    trEl.textContent = trRssi.text;
+    trEl.className = trRssi.cls;
+
+    const ep0R = st.ep0Rssi > -120 && st.ep0Rssi <= 0 ? `${st.ep0Rssi}` : '—';
+    const ep1R = st.ep1Rssi > -120 && st.ep1Rssi <= 0 ? `${st.ep1Rssi}` : '—';
+    $('stRssiEps').textContent = `${ep0R} / ${ep1R} dBm`;
+
     const clients = (st.ep0Conn ? 1 : 0) + (st.ep1Conn ? 1 : 0);
     $('stClients').textContent = `${clients} 个骑行 App + 控制台`;
     $('stEp0').textContent = st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接';
@@ -301,11 +460,20 @@ if (typeof document !== 'undefined') {
     $('stOwner').textContent = OWNER_NAMES[st.ctrlOwner] || '无';
     $('stGranted').textContent = st.granted ? '是' : '否';
 
-    $('stActiveMode').textContent = MODE_NAMES[st.activeMode] || `0x${st.activeMode.toString(16)}`;
+    const modeTxt = MODE_NAMES[st.activeMode] || `0x${st.activeMode.toString(16)}`;
+    $('stActiveMode').textContent = modeTxt;
     $('stActiveErg').textContent = st.activeMode === 5 ? `${st.activeErgW} W` : '—';
     $('stActiveGrade').textContent = st.activeMode === 17 ? `${(st.activeGrade100 / 100).toFixed(2)} %` : '—';
     $('stActiveRes').textContent = st.activeMode === 4 ? `${(st.activeResLevel / 10).toFixed(1)}` : '—';
     $('stRange').textContent = st.trainerHi ? `${st.trainerLo} ~ ${st.trainerHi} W` : '—';
+
+    // Update Tab 4 mini-live bar
+    $('manLiveW').textContent = `${st.rawWatts} W`;
+    $('manLiveCad').textContent = `${(st.rawRpm2 / 2).toFixed(1)} rpm`;
+    $('manLiveMode').textContent = modeTxt;
+    $('manLiveTarget').textContent = st.activeMode === 5 ? `${st.activeErgW} W`
+      : (st.activeMode === 17 ? `${(st.activeGrade100 / 100).toFixed(2)} %`
+        : (st.activeMode === 4 ? `Lv ${(st.activeResLevel / 10).toFixed(1)}` : '—'));
 
     const caps = [];
     if (st.capErg) caps.push('ERG');
@@ -313,7 +481,7 @@ if (typeof document !== 'undefined') {
     if (st.capRes) caps.push('RES');
     $('stCaps').textContent = caps.length ? caps.join(' / ') : '未就绪';
 
-    $('stUptime').textContent = `${CHIP_NAMES[st.chip] || 'ESP32'} · ${formatUptime(st.uptimeS)}`;
+    $('stUptime').textContent = `${CHIP_NAMES[st.chip] || 'ESP32'} v3.${st.fwMinor} · ${formatUptime(st.uptimeS)}`;
     $('stHeap').textContent = `${(st.freeHeap / 1024).toFixed(1)}K / ${(st.minHeap / 1024).toFixed(1)}K`;
     $('stRx').textContent = st.rxFrames;
     $('stTx').textContent = `${st.txEp0} / ${st.txEp1}`;
@@ -339,6 +507,9 @@ if (typeof document !== 'undefined') {
       ? (st.capRes ? '真机已声明支持 0x04 基础阻力等级控制。' : '当前真机 0x2ACC 未声明支持 0x04 基础阻力等级。')
       : '真机上线后自动检测 0x2ACC 是否支持 0x04 基础阻力。';
 
+    chartPts.push({ outW: st.outWatts, rawW: st.rawWatts, cad: st.outRpm2 / 2 });
+    if (chartPts.length > CHART_MAX) chartPts.shift();
+    drawChart();
     updateBanner();
   }
 
@@ -428,28 +599,40 @@ if (typeof document !== 'undefined') {
     cfg.ledLevel = Number($('inLed').value);
   }
 
-  async function writeConfig() {
+  function refreshConfigFromDevice() {
+    if (!chars.cfg) return Promise.resolve();
+    return enqueueGatt(async () => {
+      if (!chars.cfg) return;
+      const rb = await chars.cfg.readValue();
+      const dec = decodeConfig(rb);
+      if (dec) { cfg = dec; renderConfigToUI(); }
+    }).catch(() => {});
+  }
+
+  async function writeConfig(silent) {
     readUIToConfig();
     if (demoMode) {
       demoState.webManual = (cfg.ctrlMode === 2);
       appendLog(`CFG demo applied mode=${cfg.ctrlMode} sim=${cfg.simMode}`);
-      toast('演示模式配置已应用');
+      if (!silent) toast('演示模式配置已应用');
       updateBanner();
       return;
     }
-    if (!chars.cfg) { toast('请先连接 XXPRO-CFG'); return; }
+    if (!chars.cfg) { if (!silent) toast('请先连接 XXPRO-CFG'); return; }
     try {
-      const payload = encodeConfig(cfg);
-      await chars.cfg.writeValueWithResponse(payload);
-      // Read back sanitized config
-      const rb = await chars.cfg.readValue();
-      const dec = decodeConfig(rb);
-      if (dec) cfg = dec;
-      renderConfigToUI();
-      toast('配置已写入板卡并生效');
+      await enqueueGatt(async () => {
+        if (!chars.cfg) return;
+        const payload = encodeConfig(cfg);
+        await chars.cfg.writeValueWithResponse(payload);
+        const rb = await chars.cfg.readValue();
+        const dec = decodeConfig(rb);
+        if (dec) cfg = dec;
+        renderConfigToUI();
+      });
+      if (!silent) toast('配置已写入板卡并生效');
     } catch (e) {
       appendLog(`ERR writeConfig: ${e.message}`);
-      toast('写入配置失败');
+      if (!silent) toast('写入配置失败');
     }
   }
 
@@ -481,6 +664,9 @@ if (typeof document !== 'undefined') {
         demoState.req++; demoState.ok++;
         renderConfigToUI();
         appendLog(`MANUAL SIM grade=${(g / 100).toFixed(2)}%`);
+      } else if (cmd === 0x06) {
+        appendLog('HIST [12s] LIVE FTMS caps=2008 lo=0 hi=1500');
+        appendLog('HIST [15s] LINK ep=0 h=1');
       } else if (cmd === 0x02) {
         cfg = defaultConfig();
         renderConfigToUI();
@@ -491,13 +677,18 @@ if (typeof document !== 'undefined') {
       if (desc) toast(desc);
       return;
     }
-    if (!chars.cmd) { toast('请先连接 XXPRO-CFG'); return; }
+    if (!chars.cmd) { if (desc) toast('请先连接 XXPRO-CFG'); return; }
     try {
-      await chars.cmd.writeValueWithResponse(new Uint8Array(bytes));
+      await enqueueGatt(async () => {
+        if (!chars.cmd) return;
+        await chars.cmd.writeValueWithResponse(new Uint8Array(bytes));
+      });
       if (desc) toast(desc);
     } catch (e) {
-      appendLog(`ERR cmd 0x${bytes[0].toString(16)}: ${e.message}`);
-      toast('指令发送失败');
+      if (bytes[0] !== 0x10) {
+        appendLog(`ERR cmd 0x${bytes[0].toString(16)}: ${e.message}`);
+        if (desc) toast('指令发送失败');
+      }
     }
   }
 
@@ -536,48 +727,43 @@ if (typeof document !== 'undefined') {
       chars.cmd = await svc.getCharacteristic(ADMIN_CMD_UUID);
       chars.log = await svc.getCharacteristic(ADMIN_LOG_UUID);
 
-      // Read initial config & state
-      const cfgVal = await chars.cfg.readValue();
+      const cfgVal = await enqueueGatt(() => chars.cfg.readValue());
       const decCfg = decodeConfig(cfgVal);
       if (decCfg) cfg = decCfg;
       renderConfigToUI();
 
-      const stVal = await chars.state.readValue();
+      const stVal = await enqueueGatt(() => chars.state.readValue());
       const decSt = decodeState(stVal);
       if (decSt) renderState(decSt);
 
-      // Subscribe notifications
       chars.state.addEventListener('characteristicvaluechanged', (ev) => {
         const s = decodeState(ev.target.value);
         if (s) renderState(s);
       });
-      await chars.state.startNotifications();
+      await enqueueGatt(() => chars.state.startNotifications());
 
       chars.cmd.addEventListener('characteristicvaluechanged', (ev) => {
         const dv = ev.target.value;
         if (dv.byteLength >= 3) {
           const c = dv.getUint8(1), rc = dv.getUint8(2);
           if (c !== 0x10) appendLog(`ACK cmd=0x${c.toString(16)} rc=${rc}`);
-          if (c === 0x02 && rc === 0) {
-            chars.cfg.readValue().then((v) => {
-              const d = decodeConfig(v);
-              if (d) { cfg = d; renderConfigToUI(); }
-            });
-          }
+          if (c === 0x02 && rc === 0) refreshConfigFromDevice();
         }
       });
-      await chars.cmd.startNotifications();
+      await enqueueGatt(() => chars.cmd.startNotifications());
 
       chars.log.addEventListener('characteristicvaluechanged', (ev) => {
         const line = new TextDecoder().decode(ev.target.value);
         appendLog(line);
       });
-      await chars.log.startNotifications();
+      await enqueueGatt(() => chars.log.startNotifications());
 
       setConnBadge('ok', bleDev.name || 'XXPRO-CFG');
       $('btnConnect').textContent = '断开连接';
       appendLog(`LINK connected to ${bleDev.name || 'XXPRO-CFG'}`);
       startHeartbeat();
+      // Auto-replay buffered ESP32 history logs
+      await sendCmd([0x06]);
       toast('已连接到 XXPRO-CFG');
     } catch (e) {
       setConnBadge('', '未连接');
@@ -592,6 +778,7 @@ if (typeof document !== 'undefined') {
     stopHeartbeat();
     stopRamp();
     chars = {};
+    prevWebManual = false;
     setConnBadge('', '未连接');
     $('btnConnect').textContent = '连接 XXPRO-CFG';
     appendLog('DISC XXPRO-CFG disconnected');
@@ -611,7 +798,7 @@ if (typeof document !== 'undefined') {
       demoState.rxFrames += 4;
       demoState.txEp0 += 4;
       demoState.txEp1 += 4;
-      const rawW = Math.max(0, Math.round(165 + Math.sin(demoState.uptimeS / 4) * 18));
+      const rawW = Math.max(0, Math.round(165 + Math.sin(demoState.uptimeS / 4) * 22));
       const rawCad = 86 + Math.round(Math.cos(demoState.uptimeS / 5) * 3);
       const rawSpd = Math.round(3050 + rawW * 2);
       let outW = rawW, outCad = rawCad, outSpd = rawSpd, outHr = cfg.synthHrBpm;
@@ -638,8 +825,10 @@ if (typeof document !== 'undefined') {
         ctrlOwner: demoState.webManual ? 2 : 1,
         rxFrames: demoState.rxFrames, txEp0: demoState.txEp0, txEp1: demoState.txEp1,
         drops: 0, ok: demoState.ok, req: demoState.req, errors: 0, merged: 2,
-        queueLen: 0, disconnects: 0, freeHeap: 168400, minHeap: 152100,
-        trainerLo: 0, trainerHi: 1500
+        queueLen: 0, disconnects: 0, freeHeap: 164800, minHeap: 149200,
+        trainerLo: 0, trainerHi: 1500,
+        trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
+        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 2
       });
     }, 500);
     startHeartbeat();
@@ -659,9 +848,72 @@ if (typeof document !== 'undefined') {
   function stopRamp() {
     if (rampTimer) {
       clearInterval(rampTimer);
+      clearInterval(rampTickTimer);
       rampTimer = null;
+      rampTickTimer = null;
       $('btnRampTest').textContent = '启动阶梯自动测试';
+      $('rampStatus').className = 'ramp-status';
     }
+  }
+
+  function renderProfiles() {
+    const container = $('profileList');
+    container.innerHTML = '';
+    const all = [...BUILTIN_PROFILES, ...loadUserProfiles()];
+    for (const p of all) {
+      const row = document.createElement('div');
+      row.className = 'profile-item';
+      const info = document.createElement('div');
+      info.innerHTML = `<strong></strong><small></small>`;
+      info.firstChild.textContent = p.name;
+      info.lastChild.textContent = p.desc || '自定义保存方案';
+      const btns = document.createElement('div');
+      btns.className = 'btn-row';
+      const applyBtn = document.createElement('button');
+      applyBtn.className = 'btn sm primary';
+      applyBtn.textContent = '应用';
+      applyBtn.addEventListener('click', () => {
+        cfg = { ...cfg, ...p.patch };
+        renderConfigToUI();
+        writeConfig();
+      });
+      btns.appendChild(applyBtn);
+      if (!p.builtin) {
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn sm danger';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', () => {
+          const list = loadUserProfiles().filter((x) => x.id !== p.id);
+          saveUserProfiles(list);
+          renderProfiles();
+          toast('已删除方案');
+        });
+        btns.appendChild(delBtn);
+      }
+      row.appendChild(info);
+      row.appendChild(btns);
+      container.appendChild(row);
+    }
+  }
+
+  function sendErgCurrent() {
+    const w = Math.max(0, Math.min(2000, Number($('inManErg').value)));
+    return sendCmd([0x11, w & 0xff, (w >> 8) & 0xff], `已下发 ERG ${w} W`);
+  }
+
+  function sendSimCurrent() {
+    const wind = Math.round(Number($('inManWind').value) * 1000);
+    const grade = Math.round(Number($('inManGrade').value));
+    const crr = Math.max(0, Math.min(100, Math.round(Number($('inManCrr').value) * 10000)));
+    const cw = Math.max(0, Math.min(100, Math.round(Number($('inManCw').value) * 100)));
+    const buf = new ArrayBuffer(7);
+    const dv = new DataView(buf);
+    dv.setUint8(0, 0x12);
+    dv.setInt16(1, Math.max(-5000, Math.min(5000, wind)), true);
+    dv.setInt16(3, Math.max(-2000, Math.min(2000, grade)), true);
+    dv.setUint8(5, crr);
+    dv.setUint8(6, cw);
+    return sendCmd(new Uint8Array(buf), `已下发 SIM ${(grade / 100).toFixed(2)}%`);
   }
 
   function downloadFile(filename, content, mime) {
@@ -681,7 +933,15 @@ if (typeof document !== 'undefined') {
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
       tab.classList.add('active');
       $('tab-' + tab.dataset.tab).classList.add('active');
+      if (tab.dataset.tab === 'live') drawChart();
     });
+  });
+
+  window.addEventListener('resize', drawChart);
+
+  $('btnClearChart').addEventListener('click', () => {
+    chartPts.length = 0;
+    drawChart();
   });
 
   $('btnConnect').addEventListener('click', () => {
@@ -715,7 +975,6 @@ if (typeof document !== 'undefined') {
     });
   });
 
-  // Live range labels
   $('inPowerMax').addEventListener('input', (e) => $('lblPowerMax').textContent = `${e.target.value} W`);
   $('inGradeLim').addEventListener('input', (e) => $('lblGradeLim').textContent = `±${(e.target.value / 100).toFixed(2)}%`);
   $('inSynthW').addEventListener('input', (e) => $('lblSynthW').textContent = `${e.target.value} W`);
@@ -729,16 +988,17 @@ if (typeof document !== 'undefined') {
   $('inLed').addEventListener('input', (e) => $('lblLed').textContent = Number(e.target.value) === 0 ? '0 (关闭)' : e.target.value);
 
   $('inManErg').addEventListener('input', (e) => $('lblManErg').textContent = `${e.target.value} W`);
+  $('inManErg').addEventListener('change', () => { if ($('chkInstantManual').checked) sendErgCurrent(); });
   $('inManGrade').addEventListener('input', (e) => $('lblManGrade').textContent = `${(e.target.value / 100).toFixed(2)} %`);
+  $('inManGrade').addEventListener('change', () => { if ($('chkInstantManual').checked) sendSimCurrent(); });
   $('inManRes').addEventListener('input', (e) => $('lblManRes').textContent = `${e.target.value} (${(e.target.value / 10).toFixed(1)})`);
 
-  // Apply / Save / Reset buttons
-  $('btnApplyPolicy').addEventListener('click', writeConfig);
-  $('btnApplyPolicy2').addEventListener('click', writeConfig);
-  $('btnApplySim').addEventListener('click', writeConfig);
-  $('btnApplyDev').addEventListener('click', writeConfig);
-  $('btnSaveNvsPolicy').addEventListener('click', async () => { await writeConfig(); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
-  $('btnSaveNvs').addEventListener('click', async () => { await writeConfig(); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
+  $('btnApplyPolicy').addEventListener('click', () => writeConfig());
+  $('btnApplyPolicy2').addEventListener('click', () => writeConfig());
+  $('btnApplySim').addEventListener('click', () => writeConfig());
+  $('btnApplyDev').addEventListener('click', () => writeConfig());
+  $('btnSaveNvsPolicy').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
+  $('btnSaveNvs').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
   $('btnResetEps').addEventListener('click', () => sendCmd([0x04], '已断开下游 App 以刷新权限'));
   $('btnReconnectTrainer').addEventListener('click', () => sendCmd([0x05], '已触发上游真机重连'));
   $('btnFactoryReset').addEventListener('click', () => {
@@ -748,7 +1008,6 @@ if (typeof document !== 'undefined') {
     if (confirm('确认重启 ESP32？')) sendCmd([0x03], '板卡正在重启...');
   });
 
-  // App-sim presets & ramp
   document.querySelectorAll('.preset-synth').forEach((btn) => {
     btn.addEventListener('click', () => {
       cfg.simMode = 2;
@@ -778,39 +1037,51 @@ if (typeof document !== 'undefined') {
   $('btnRampTest').addEventListener('click', () => {
     if (rampTimer) { stopRamp(); toast('阶梯自动测试已停止'); return; }
     const steps = [100, 150, 200, 250, 150, 100];
+    const stepSec = 15;
     let idx = 0;
+    let remain = stepSec;
+    const renderRamp = () => {
+      const curIdx = idx === 0 ? steps.length : idx;
+      const el = $('rampStatus');
+      el.textContent = `阶梯自动测试运行中：第 ${curIdx}/${steps.length} 段 · 目标 ${steps[curIdx - 1]} W · 距下段 ${remain} 秒`;
+      el.className = 'ramp-status show';
+    };
     const applyStep = () => {
       cfg.simMode = 2;
       $('inSynthW').value = steps[idx];
       $('lblSynthW').textContent = `${steps[idx]} W`;
       syncChoices('simModeChoices', 2);
-      writeConfig();
+      writeConfig(true);
       appendLog(`INFO 阶梯测试第 ${idx + 1}/${steps.length} 段: ${steps[idx]} W`);
       idx = (idx + 1) % steps.length;
+      remain = stepSec;
+      renderRamp();
     };
     applyStep();
-    rampTimer = setInterval(applyStep, 15000);
+    rampTimer = setInterval(applyStep, stepSec * 1000);
+    rampTickTimer = setInterval(() => {
+      if (remain > 1) remain--;
+      renderRamp();
+    }, 1000);
     $('btnRampTest').textContent = '停止阶梯测试';
   });
 
-  // Manual trainer control buttons
   document.querySelectorAll('.step-erg').forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = Math.max(0, Math.min(2000, Number($('inManErg').value) + Number(btn.dataset.d)));
       $('inManErg').value = next;
       $('lblManErg').textContent = `${next} W`;
+      if ($('chkInstantManual').checked) sendErgCurrent();
     });
   });
   document.querySelectorAll('.set-erg').forEach((btn) => {
     btn.addEventListener('click', () => {
       $('inManErg').value = btn.dataset.w;
       $('lblManErg').textContent = `${btn.dataset.w} W`;
+      if ($('chkInstantManual').checked) sendErgCurrent();
     });
   });
-  $('btnSendErg').addEventListener('click', () => {
-    const w = Math.max(0, Math.min(2000, Number($('inManErg').value)));
-    sendCmd([0x11, w & 0xff, (w >> 8) & 0xff], `已下发 ERG ${w} W`);
-  });
+  $('btnSendErg').addEventListener('click', sendErgCurrent);
 
   document.querySelectorAll('.step-grade').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -818,22 +1089,10 @@ if (typeof document !== 'undefined') {
       const next = d === 0 ? 0 : Math.max(-2000, Math.min(2000, Number($('inManGrade').value) + d));
       $('inManGrade').value = next;
       $('lblManGrade').textContent = `${(next / 100).toFixed(2)} %`;
+      if ($('chkInstantManual').checked) sendSimCurrent();
     });
   });
-  $('btnSendSim').addEventListener('click', () => {
-    const wind = Math.round(Number($('inManWind').value) * 1000);
-    const grade = Math.round(Number($('inManGrade').value));
-    const crr = Math.max(0, Math.min(100, Math.round(Number($('inManCrr').value) * 10000)));
-    const cw = Math.max(0, Math.min(100, Math.round(Number($('inManCw').value) * 100)));
-    const buf = new ArrayBuffer(7);
-    const dv = new DataView(buf);
-    dv.setUint8(0, 0x12);
-    dv.setInt16(1, Math.max(-5000, Math.min(5000, wind)), true);
-    dv.setInt16(3, Math.max(-2000, Math.min(2000, grade)), true);
-    dv.setUint8(5, crr);
-    dv.setUint8(6, cw);
-    sendCmd(new Uint8Array(buf), `已下发 SIM ${(grade / 100).toFixed(2)}%`);
-  });
+  $('btnSendSim').addEventListener('click', sendSimCurrent);
 
   $('btnSendRes').addEventListener('click', () => {
     const lv = Number($('inManRes').value) & 0xff;
@@ -854,7 +1113,7 @@ if (typeof document !== 'undefined') {
     writeConfig();
   });
 
-  // Logs & Export
+  $('btnReplayLog').addEventListener('click', () => sendCmd([0x06], '正在拉取板卡历史日志'));
   $('logFilter').addEventListener('input', rerenderLogs);
   $('btnPauseLog').addEventListener('click', () => {
     logPaused = !logPaused;
@@ -875,15 +1134,31 @@ if (typeof document !== 'undefined') {
     toast('已导出 JSON 日志');
   });
   $('btnExportCsv').addEventListener('click', () => {
-    const rows = ['timestamp,tag,message'];
-    for (const l of logs) {
-      rows.push(`"${l.iso}","${l.tag}","${l.text.replace(/"/g, '""')}"`);
-    }
+    const rows = ['timestamp,tag,message', ...logs.map(formatCsvRow)];
     downloadFile(`xxpro-log-${Date.now()}.csv`, '\ufeff' + rows.join('\n'), 'text/csv;charset=utf-8');
     toast('已导出 CSV 日志');
   });
 
+  $('btnSaveProfile').addEventListener('click', () => {
+    const name = $('inProfileName').value.trim();
+    if (!name) { toast('请先输入方案名称'); return; }
+    readUIToConfig();
+    const list = loadUserProfiles();
+    list.push({
+      id: 'user-' + Date.now(),
+      name,
+      desc: `模式=${cfg.ctrlMode} 上限=${cfg.powerMax}W/±${(cfg.gradeLimit / 100).toFixed(1)}% 模拟=${cfg.simMode}`,
+      patch: { ...cfg }
+    });
+    saveUserProfiles(list);
+    $('inProfileName').value = '';
+    renderProfiles();
+    toast(`已保存方案「${name}」`);
+  });
+
   renderConfigToUI();
+  renderProfiles();
+  drawChart();
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});

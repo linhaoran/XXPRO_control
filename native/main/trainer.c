@@ -6,7 +6,8 @@ static const uint16_t ids[NUM] = { 0x2ad2, 0x2ada, 0x2ad9, 0x2acc, 0x2ad8 };
 static uint16_t link_id = NO_LINK, svc_start, svc_end, h[NUM], end[3], cccd[3];
 static int sub;
 static bool scanning, connecting, live, closing;
-static int64_t deadline;
+static int64_t deadline, last_bad_fmt;
+static int8_t last_rssi = -127;
 
 static int gap_cb(struct ble_gap_event *, void *);
 static int read_cb(uint16_t, const struct ble_gatt_error *, struct ble_gatt_attr *, void *);
@@ -25,6 +26,7 @@ void trainer_reset(void) {
     link_id = NO_LINK;
     scanning = connecting = live = closing = false;
     deadline = millis() + 1500;
+    last_rssi = -127;
     policy = (policy_t){0};
 }
 
@@ -171,13 +173,18 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         uint16_t id = e->notify_rx.attr_handle;
         int n = OS_MBUF_PKTLEN(e->notify_rx.om);
         if (!n || n > (int)sizeof(raw) || os_mbuf_copydata(e->notify_rx.om, 0, n, raw)) break;
-        if (id == h[DATA] && n == 8 && raw[0] == 0x44 && raw[1] == 0 && sub < 0) {
-            deadline = millis() + (int64_t)cfg.stale_timeout_ms;
-            if (!live) {
-                live = true;
-                bridge_online();
+        if (id == h[DATA] && sub < 0) {
+            if (n == 8 && raw[0] == 0x44 && raw[1] == 0) {
+                deadline = millis() + (int64_t)cfg.stale_timeout_ms;
+                if (!live) {
+                    live = true;
+                    bridge_online();
+                }
+                bridge_notify(false, raw, (size_t)n);
+            } else if (!last_bad_fmt || millis() - last_bad_fmt >= 5000) {
+                last_bad_fmt = millis();
+                bridge_log("WARN 2AD2 len=%d f=%02x%02x", n, n > 0 ? raw[0] : 0, n > 1 ? raw[1] : 0);
             }
-            bridge_notify(false, raw, (size_t)n);
         } else if (id == h[STATUS]) {
             if (raw[0] == 1 || raw[0] == 255) policy.granted = false;
             bridge_notify(true, raw, (size_t)n);
@@ -212,3 +219,9 @@ void trainer_tick(void) {
 
 bool trainer_joining(void) { return connecting || link_id != NO_LINK; }
 bool trainer_is_live(void) { return live; }
+int8_t trainer_rssi(void) {
+    if (link_id == NO_LINK) return -127;
+    int8_t r = -127;
+    if (ble_gap_conn_rssi(link_id, &r) == 0) last_rssi = r;
+    return last_rssi;
+}

@@ -36,7 +36,7 @@ def read_app_version(bin_path: Path) -> str:
     return data[off + 16 : off + 48].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
 
 
-def verify_images(chip: str) -> list[tuple[str, Path]]:
+def verify_images(chip: str) -> tuple[list[tuple[str, Path]], str]:
     fw_dir = ROOT / "firmware" / chip / "bridge"
     items = [
         ("0x0", fw_dir / "bootloader.bin"),
@@ -44,7 +44,8 @@ def verify_images(chip: str) -> list[tuple[str, Path]]:
         ("0x10000", fw_dir / "xxpro_native.bin"),
     ]
     sums = load_checksums()
-    print(f"=== XX PRO v3.1 固件校验 ({KNOWN_BOARDS[chip]['label']}) ===")
+    app_ver = read_app_version(items[2][1]) if items[2][1].exists() else "unknown"
+    print(f"=== XX PRO v{app_ver} 固件校验 ({KNOWN_BOARDS[chip]['label']}) ===")
     for addr, path in items:
         if not path.exists():
             sys.exit(f"[错误] 缺少固件文件: {path}")
@@ -53,9 +54,9 @@ def verify_images(chip: str) -> list[tuple[str, Path]]:
         expected = sums.get(rel_key)
         if expected and digest != expected:
             sys.exit(f"[错误] SHA-256 校验失败: {path.name}\n  实际: {digest}\n  预期: {expected}")
-        extra = f" | ver={read_app_version(path)}" if path.name == "xxpro_native.bin" else ""
+        extra = f" | ver={app_ver}" if path.name == "xxpro_native.bin" else ""
         print(f"  {addr:<7} {path.name:<20} {path.stat().st_size:>7} B | sha256={digest[:16]}...{extra} [OK]")
-    return items
+    return items, app_ver
 
 
 def esptool_is_v5() -> bool:
@@ -124,7 +125,7 @@ def main() -> None:
     parser.add_argument("--check", action="store_true", help="仅校验镜像与 SHA-256，不连接硬件")
     args = parser.parse_args()
 
-    items = verify_images(args.chip)
+    items, app_ver = verify_images(args.chip)
     if args.check:
         print("\n[完成] 镜像与校验和检查全部通过。")
         return
@@ -149,7 +150,7 @@ def main() -> None:
         bh = hashlib.sha256(backup_file.read_bytes()).hexdigest()
         print(f"备份完成 ({backup_file.stat().st_size} B, sha256={bh[:16]}...)")
 
-    ans = input(f"\n确认将 XX PRO v3.1 ({args.chip.upper()}) 刷入 {port} ? [y/N]: ").strip().lower()
+    ans = input(f"\n确认将 XX PRO v{app_ver} ({args.chip.upper()}) 刷入 {port} ? [y/N]: ").strip().lower()
     if ans != "y":
         print("已取消烧录。")
         return

@@ -10,9 +10,9 @@
 |---|---|
 | `native/` | ESP-IDF / NimBLE 原生 C 固件源码、构建脚本、单测与预编译镜像（详见 `native/README.md`） |
 | `docs/` | GitHub Pages 静态 PWA Web Bluetooth 控制台（支持离线缓存与无板演示模式） |
-| `DESIGN.md` | v3.1 完整架构、控制权仲裁、双向模拟与私有 Admin GATT 二进制协议设计文档 |
-| `Flash-S3-v3.1.cmd` | ESP32-S3 v3.1.0 一键刷机脚本（GPIO48 RGB） |
-| `Flash-C3-v3.1.cmd` | ESP32-C3 v3.1.0 一键刷机脚本（SuperMini GPIO8 蓝灯） |
+| `DESIGN.md` | v3.2 完整架构、控制权仲裁、双向模拟与私有 Admin GATT 二进制协议设计文档 |
+| `Flash-S3-v3.1.cmd` | ESP32-S3 一键刷机脚本（自动校验当前预编译版本，GPIO48 RGB） |
+| `Flash-C3-v3.1.cmd` | ESP32-C3 一键刷机脚本（自动校验当前预编译版本，SuperMini GPIO8 蓝灯） |
 | `Build-Native.cmd` | 一键构建 S3 与 C3 桥接版固件（需在 ESP-IDF 终端运行） |
 | `legacy-v2/` | 早期 MicroPython 版本与批量验证工具归档 |
 | `results/` | 历史实测日志、真机广播抓包与固件归档 |
@@ -50,11 +50,21 @@
 1. 将仓库推送到 GitHub 后，进入仓库 **Settings → Pages → Build and deployment**，选择 **Deploy from a branch**，分支选 `main`、目录选 `/docs`。
 2. 使用 **Android（如小米 15）或 Windows 的 Chrome / Edge** 打开 GitHub Pages 地址，点击 **「连接 XXPRO-CFG」** 即可无线管理（支持添加到主屏幕与 Service Worker 离线缓存）。
 3. 支持的核心功能：
-   - **仪表盘**：双轨实时显示（转发输出 vs 真机原始功率/踏频/速度/心率）、连接拓扑、控制权归属、堆内存与统计；
+   - **仪表盘**：双轨实时显示（转发输出 vs 真机原始功率/踏频/速度/心率）、**90 秒实时趋势曲线**、**蓝牙信号强度（RSSI dBm）**、连接拓扑、控制权归属、堆内存与统计；
    - **控阻与策略**：切换主控模式（`EP1 / Auto / 网页手动接管 / 全只读`）、功率与坡度硬上限、`Reject / Clamp` 超限策略、自动重连；
-   - **对 App 模拟**：纯模拟发射（含无真机离线广播、心率 `0x2AD2` + `0x180D`、微幅波动与阶梯测试）与真机数据缩放/偏置；默认断电恢复直通；
-   - **对骑行台直控**：手动下发 ERG / SIM / 基础阻力与启停复位，提供置顶 **一键卸阻** 与 **6 秒断连自动卸阻看门狗**；
-   - **日志与设备**：实时协议事件流筛选、JSON / CSV 导出、设备名/LED 亮度配置、NVS 保存与恢复出厂默认。
+   - **对 App 模拟**：纯模拟发射（含无真机离线广播、心率 `0x2AD2` + 动态 `0x180D` 广播、微幅波动与倒计时阶梯测试）与真机数据缩放/偏置；默认断电恢复直通；
+   - **对骑行台直控**：内置迷你实时遥测栏、可选「调整即刻下发」、手动下发 ERG / SIM / 基础阻力与启停复位，提供置顶 **一键卸阻** 与 **6 秒断连自动卸阻看门狗**；
+   - **日志与设备**：开机/事件 **24 条环形缓存历史回放**、实时协议事件流筛选、JSON / CSV 导出、本机快捷场景方案、设备名/LED 亮度配置、NVS 保存与恢复出厂默认。
+
+---
+
+## 自动化回归测试
+
+```powershell
+node native\tests\run_tests.cjs
+```
+
+自动运行：C/JS 协议常量对齐与 64B/68B/76B 编解码单测、GATT 串行队列测试、`riscv32-esp-elf-gcc -std=c11 -Wall -Wextra -Werror` 严格编译检查，以及基于 `esp-clang` `static_assert` 的 C 逻辑实测（LED SPI 编帧、灯效状态机、控制策略/钳位/模拟、3 路广播字节校验）。
 
 ---
 

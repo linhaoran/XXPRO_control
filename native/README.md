@@ -73,13 +73,14 @@ ERG 新目标确认后白闪，SIM 首次及相对上次提示累计变化至少
 源码使用 SPI2 的 MOSI 驱动 GRB 单灯，无外接时钟。light_driver.h 的 LIGHT_PIN 可设为 48、38 或 -1 关闭，LIGHT_LEVEL 为 0 至 255，默认 26。C3 因板型待定默认关闭。重新编译 S3 默认使用 48，不会自动覆盖预编译镜像。灯效测试位于 tests/light_test.c。
 启动串口标志为 LED GPIO48 level=26 spi-v4 或 GPIO38 spi-v3 对应行。GPIO48 串口 LED BREATH ON/OFF 表示呼吸模式开始或结束，双订阅且仍有速度时滑行也触发呼吸。发送使用独立缓冲区与非阻塞队列。若出现 LED SPI init、queue failed 或 completion failed，灯效未正常运行，此时灯色不能判断连接状态。对照 SUB 和 STAT 日志确认订阅。
 
-## v3.1 Web Bluetooth 管理端与双向模拟（GitHub Pages）
+## v3.2 Web Bluetooth 管理端与双向模拟（GitHub Pages）
 
 完整架构与二进制协议见根目录 `DESIGN.md`，静态 PWA 网页位于根目录 `docs/`（可直接通过 GitHub Pages 选择 `main` 分支 `/docs` 目录部署）。
 
-- 蓝牙连接与广播：升级为 4 路并发连接、3 套独立扩展广播实例（`EP0` 智骑只读、`EP1` MyWhoosh 可控、`EP2` `XXPRO-CFG` 管理端开机即上线，无需真机也能先连控制台）。
-- 控制台能力：阻力主控切换（`EP1 / Auto / 网页手动接管 / 全只读`）、功率/坡度限幅与 `Reject / Clamp` 策略、对 App 模拟发射（含无真机离线模式、心率 `0x2AD2` + `0x180D`、微幅波动与阶梯测试）与真机数据缩放/偏置、对骑行台手动 ERG/SIM/基础阻力直控（带一键卸阻与 6 秒断连看门狗）、实时协议日志与 JSON/CSV 导出、NVS 持久化。
+- 蓝牙连接与广播：升级为 4 路并发连接、3 套独立扩展广播实例（`EP0` 智骑只读、`EP1` MyWhoosh 可控且在开启心率模拟时动态广播 `0x180D`、`EP2` `XXPRO-CFG` 管理端开机即上线，无需真机也能先连控制台）。
+- 控制台能力：90 秒实时趋势曲线与蓝牙 RSSI（dBm）监控、阻力主控切换（`EP1 / Auto / 网页手动接管 / 全只读`）、功率/坡度限幅与 `Reject / Clamp` 策略、对 App 模拟发射（含无真机离线模式、心率 `0x2AD2` + `0x180D`、微幅波动与倒计时阶梯测试）与真机数据缩放/偏置、对骑行台手动 ERG/SIM/基础阻力直控（带「调整即刻下发」、一键卸阻与 6 秒断连看门狗）、24 条开机/事件历史回放与实时日志 JSON/CSV 导出、本机快捷方案、NVS 持久化。
 - 防呆说明：默认断电重启恢复“真实直通（1.0x）”，仅在网页显式勾选“断电保留模拟/缩放设置”并保存至 NVS 时才持久保留。
+- 离线回归测试：根目录运行 `node native\tests\run_tests.cjs`。
 
 ### v3.1 统一刷机脚本（ESP32-S3 / ESP32-C3）
 

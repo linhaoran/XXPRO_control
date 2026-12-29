@@ -8,8 +8,9 @@
 #define GRADE_LIMIT 300
 
 #define ADMIN_PROTO_VER 1
-#define ADMIN_STATE_LEN 64
+#define ADMIN_STATE_LEN 68
 #define ADMIN_CONFIG_LEN 76
+#define ADMIN_FW_MINOR 2
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 

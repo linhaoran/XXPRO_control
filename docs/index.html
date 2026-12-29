@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.1</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.2</small>
       </div>
     </div>
     <div class="top-actions">
@@ -68,14 +68,33 @@
         </div>
       </div>
 
+      <div class="card">
+        <h2>
+          实时趋势曲线（最近 90 秒）
+          <div class="btn-row">
+            <button id="btnClearChart" class="btn sm">清空曲线</button>
+          </div>
+        </h2>
+        <div class="chart-wrap">
+          <canvas id="liveChart"></canvas>
+        </div>
+        <div class="chart-legend">
+          <span><i class="sw out"></i>转发功率 (W)</span>
+          <span><i class="sw raw"></i>真机原始功率 (W)</span>
+          <span><i class="sw cad"></i>转发踏频 (rpm)</span>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="card">
-          <h2>连接拓扑与控制权</h2>
+          <h2>连接拓扑与信号强度 (RSSI)</h2>
           <div class="stat-kv">
             <div class="kv"><span>上游真机</span><b id="stTrainer">未连接</b></div>
+            <div class="kv"><span>真机 RSSI</span><b id="stRssiTrainer">—</b></div>
             <div class="kv"><span>在线客户端</span><b id="stClients">0</b></div>
             <div class="kv"><span>EP0 智骑 (只读)</span><b id="stEp0">离线</b></div>
             <div class="kv"><span>EP1 MyWhoosh</span><b id="stEp1">离线</b></div>
+            <div class="kv"><span>EP0 / EP1 RSSI</span><b id="stRssiEps">—</b></div>
             <div class="kv"><span>当前控制权</span><b id="stOwner">无</b></div>
             <div class="kv"><span>FTMS Granted</span><b id="stGranted">否</b></div>
           </div>
@@ -229,6 +248,7 @@
             <input id="inSynthHr" type="range" min="0" max="200" step="1" value="0">
           </div>
         </div>
+        <div id="rampStatus" class="ramp-status"></div>
         <div class="btn-row" style="margin-bottom:12px">
           <button type="button" class="btn sm preset-synth" data-w="0" data-c="0" data-h="72">滑行 0W</button>
           <button type="button" class="btn sm preset-synth" data-w="100" data-c="78" data-h="122">恢复 100W</button>
@@ -297,7 +317,20 @@
             发送 ERG / SIM / 阻力指令将自动切换至「网页手动接管」，屏蔽 MyWhoosh 写入。
           </div>
         </div>
-        <button id="btnEmergencyStop" class="btn danger">一键卸阻 / 急停复位</button>
+        <div class="btn-row">
+          <label class="toggle" style="margin:0;padding:6px 10px">
+            <span>调整即刻下发</span>
+            <input id="chkInstantManual" type="checkbox">
+          </label>
+          <button id="btnEmergencyStop" class="btn danger">一键卸阻 / 急停复位</button>
+        </div>
+      </div>
+
+      <div class="mini-live">
+        <div class="kv"><span>真机实时功率</span><b id="manLiveW">— W</b></div>
+        <div class="kv"><span>真机实时踏频</span><b id="manLiveCad">— rpm</b></div>
+        <div class="kv"><span>当前阻力模式</span><b id="manLiveMode">空闲</b></div>
+        <div class="kv"><span>已确认目标</span><b id="manLiveTarget">—</b></div>
       </div>
 
       <div class="grid-2">
@@ -386,7 +419,8 @@
         <h2>
           实时协议与事件日志
           <div class="btn-row">
-            <input id="logFilter" type="text" placeholder="筛选 TX / RX / DISC..." style="width:160px;min-height:32px;padding:4px 8px;font-size:12px">
+            <input id="logFilter" type="text" placeholder="筛选 TX / RX / DISC..." style="width:150px;min-height:32px;padding:4px 8px;font-size:12px">
+            <button id="btnReplayLog" class="btn sm">拉取历史</button>
             <button id="btnPauseLog" class="btn sm">暂停滚动</button>
             <button id="btnClearLog" class="btn sm">清空</button>
             <button id="btnExportJson" class="btn blue sm">导出 JSON</button>
@@ -394,6 +428,16 @@
           </div>
         </h2>
         <div id="logBox" class="log-box"></div>
+      </div>
+
+      <div class="card">
+        <h2>快捷场景方案（保存在本机浏览器）</h2>
+        <p class="hint">一键切换常用配置并立即写入板卡，无需每次手动调整滑块。</p>
+        <div id="profileList"></div>
+        <div class="btn-row" style="margin-top:10px">
+          <input id="inProfileName" type="text" placeholder="输入自定义方案名，如：爬坡测试" style="flex:1;min-width:180px">
+          <button id="btnSaveProfile" class="btn primary">保存当前配置为方案</button>
+        </div>
       </div>
 
       <div class="card">
