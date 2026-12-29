@@ -11,6 +11,7 @@
 | `native/` | ESP-IDF / NimBLE 原生 C 固件源码、构建脚本、单测与预编译镜像（详见 `native/README.md`） |
 | `docs/` | GitHub Pages 静态 PWA Web Bluetooth 控制台（支持离线缓存与无板演示模式） |
 | `DESIGN.md` | v3.6 完整架构、控制权仲裁、双向模拟与私有 Admin GATT 二进制协议设计文档 |
+| `CHANGELOG.md` | 完整版本修改日志（`v3.1.0` → `v3.6.0`） |
 | `Flash-S3-v3.1.cmd` | ESP32-S3 一键刷机脚本（自动校验当前预编译版本，默认 GPIO48 RGB，支持 `--led38` 切 GPIO38） |
 | `Flash-C3-v3.1.cmd` | ESP32-C3 一键刷机脚本（自动校验当前预编译版本，SuperMini GPIO8 蓝灯） |
 | `Build-Native.cmd` | 一键构建 S3 与 C3 桥接版固件（需在 ESP-IDF 终端运行） |
