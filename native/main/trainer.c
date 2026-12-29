@@ -6,7 +6,7 @@ static const uint16_t ids[NUM] = { 0x2ad2, 0x2ada, 0x2ad9, 0x2acc, 0x2ad8 };
 static uint16_t link_id = NO_LINK, svc_start, svc_end, h[NUM], end[3], cccd[3];
 static int sub;
 static bool scanning, connecting, live, closing;
-static int64_t deadline, last_bad_fmt;
+static int64_t deadline, last_bad_fmt, hr_scan_next;
 static int8_t last_rssi = -127;
 static char live_name[TRAINER_NAME_MAX];
 
@@ -136,25 +136,40 @@ static int svc_cb(uint16_t c, const struct ble_gatt_error *err, const struct ble
 static void report_discovered(const ble_addr_t *a, int8_t rssi, const uint8_t *raw, size_t n) {
     if (!disc_mode || disc_cnt >= DISCOVERY_MAX) return;
     char nm[24];
-    bool has_ftms = false;
-    if (!adv_extract_info(raw, n, nm, sizeof(nm), &has_ftms)) return;
+    uint8_t svc_mask = 0;
+    if (!adv_extract_info(raw, n, nm, sizeof(nm), &svc_mask)) return;
     for (unsigned i = 0; i < disc_cnt; i++) {
         if (!memcmp(disc_seen[i], a->val, 6)) return;
     }
     memcpy(disc_seen[disc_cnt++], a->val, 6);
-    bridge_log("SCAN %d %u %s", (int)rssi, has_ftms ? 1u : 0u, nm);
+    bridge_log("SCAN %d %u %s", (int)rssi, (unsigned)svc_mask, nm);
 }
 
 static void found(const ble_addr_t *a, int8_t rssi, const uint8_t *raw, size_t n) {
-    if (disc_mode) report_discovered(a, rssi, raw, n);
-    if (!scanning || disc_mode || !trainer_name_match(raw, n, cfg.trainer_name)) return;
-    adv_extract_info(raw, n, live_name, sizeof(live_name), NULL);
-    ble_addr_t peer = *a;
-    scanning = false;
-    if (ble_gap_disc_cancel()) { trainer_reset(); return; }
-    connecting = true;
-    int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &peer, 10000, NULL, gap_cb, NULL);
-    if (rc) { ESP_LOGW(TAG, "connect %d", rc); trainer_reset(); }
+    if (disc_mode) {
+        report_discovered(a, rssi, raw, n);
+        return;
+    }
+    if (!scanning || connecting || hr_client_connecting()) return;
+    if (link_id == NO_LINK && trainer_name_match(raw, n, cfg.trainer_name)) {
+        adv_extract_info(raw, n, live_name, sizeof(live_name), NULL);
+        ble_addr_t peer = *a;
+        scanning = false;
+        if (ble_gap_disc_cancel()) { trainer_reset(); return; }
+        connecting = true;
+        int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &peer, 10000, NULL, gap_cb, NULL);
+        if (rc) { ESP_LOGW(TAG, "connect %d", rc); trainer_reset(); }
+        return;
+    }
+    bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining();
+    if (want_hr && trainer_name_match(raw, n, cfg.hr_name)) {
+        char hr_nm[HR_NAME_MAX];
+        adv_extract_info(raw, n, hr_nm, sizeof(hr_nm), NULL);
+        ble_addr_t peer = *a;
+        scanning = false;
+        if (ble_gap_disc_cancel()) return;
+        hr_client_connect(&peer, hr_nm);
+    }
 }
 
 static int gap_cb(struct ble_gap_event *e, void *arg) {
@@ -232,16 +247,19 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
 }
 
 void trainer_scan(void) {
-    if (scanning || disc_mode || connecting || link_id != NO_LINK) return;
+    bool want_trainer = (link_id == NO_LINK);
+    bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining();
+    if (scanning || disc_mode || connecting || hr_client_connecting() || (!want_trainer && !want_hr)) return;
     struct ble_gap_disc_params p = { .itvl = 96, .window = 72, .passive = 0, .filter_duplicates = 0 };
     scanning = true;
     int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, 10000, &p, gap_cb, NULL);
     if (rc) { scanning = false; ESP_LOGW(TAG, "scan %d", rc); }
-    deadline = millis() + 1500;
+    if (want_trainer) deadline = millis() + 1500;
+    else hr_scan_next = millis() + 2500;
 }
 
 void trainer_discovery_start(void) {
-    if (connecting) return;
+    if (connecting || hr_client_connecting()) return;
     if (scanning) ble_gap_disc_cancel();
     disc_mode = true;
     disc_cnt = 0;
@@ -258,13 +276,23 @@ void trainer_discovery_start(void) {
 }
 
 void trainer_tick(void) {
-    if (millis() < deadline) return;
+    int64_t now = millis();
     if (link_id == NO_LINK) {
-        if (cfg.sys_flags & SYS_FLAG_AUTO_RECONNECT) trainer_scan();
-        else deadline = millis() + 1500;
+        if (now >= deadline) {
+            if (cfg.sys_flags & SYS_FLAG_AUTO_RECONNECT) trainer_scan();
+            else deadline = now + 1500;
+        }
     } else {
-        bridge_log("TRAINER stale timeout");
-        trainer_close();
+        if (now >= deadline) {
+            bridge_log("TRAINER stale timeout");
+            trainer_close();
+            return;
+        }
+        bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining();
+        if (want_hr && now >= hr_scan_next && !scanning && !disc_mode) {
+            hr_scan_next = now + 2500;
+            trainer_scan();
+        }
     }
 }
 

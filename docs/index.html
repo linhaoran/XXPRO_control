@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.7</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.8</small>
       </div>
     </div>
     <div class="top-actions">
@@ -101,6 +101,7 @@
             <div class="kv"><span>EP0 智骑 (镜像)</span><b id="stEp0">离线</b></div>
             <div class="kv"><span>EP1 MyWhoosh</span><b id="stEp1">离线</b></div>
             <div class="kv"><span>0x180D 心率暴露</span><b id="stHrsCfg">已隐藏</b></div>
+            <div class="kv"><span>上游心率带</span><b id="stHrStrap">未启用</b></div>
             <div class="kv"><span>EP0 / EP1 RSSI</span><b id="stRssiEps">—</b></div>
             <div class="kv"><span>当前控制权</span><b id="stOwner">无</b></div>
             <div class="kv"><span>FTMS Granted</span><b id="stGranted">否</b></div>
@@ -298,13 +299,6 @@
               <input id="inCtrlName" type="text" maxlength="19" value="XXPRO-CTRL">
             </div>
             <div class="ep-rule">命名要求：可见 ASCII 字符 1–19 字节（禁止中文/控制字符），建议与 EP0 不同以便在 App 列表里区分。</div>
-            <label class="toggle hrs-toggle" style="margin-top:8px;margin-bottom:0">
-              <div>
-                <span>暴露标准 BLE 心率服务 (0x180D)</span>
-                <small>默认关闭：避免 MyWhoosh 把 <code>XXPRO-CTRL</code> 误识别为心率带并显示 0 bpm。仅在使用下方「模拟心率」时建议开启。</small>
-              </div>
-              <input id="chkExposeHrs" type="checkbox">
-            </label>
           </div>
 
           <div class="ep-card ep-admin">
@@ -321,6 +315,58 @@
         <div class="btn-row" style="margin-top:10px">
           <button id="btnApplyDown" class="btn primary">立即应用下行设置</button>
           <button id="btnResetEps" class="btn">断开下游 App 刷新权限</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          心率传输与心率带桥接（0x180D + FTMS）
+          <button type="button" id="btnApplyHr" class="btn sm primary">应用心率设置</button>
+        </h2>
+        <label class="toggle hrs-toggle">
+          <div>
+            <span>心率传输开关（控制 0x180D）</span>
+            <small>关闭时不提供 0x180D 服务且不向 <code>XXPRO-CTRL</code> (FTMS) 写入心率，避免 MyWhoosh 识别出 0 bpm 假心率。打开后可匹配真实心率带或启用模拟心率。</small>
+          </div>
+          <input id="chkExposeHrs" type="checkbox">
+        </label>
+
+        <div id="hrPanelBody" class="hr-panel-body">
+          <div class="hr-step">
+            <div class="hr-step-title">
+              <strong>① 心率带匹配（搜索 + 选择，同步传输给 XXPRO-CTRL / FTMS）</strong>
+              <button type="button" id="btnScanHr" class="btn sm blue">扫描附近心率带 (5s)</button>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>目标心率带名称 / 通配符（留空则不连接真机）</label>
+                <input id="inHrName" type="text" maxlength="23" placeholder="如 XOSS*、X2PRO*、Forerunner*">
+              </div>
+              <div class="field">
+                <label>扫描结果通配符筛选</label>
+                <input id="inHrScanFilter" type="text" maxlength="24" placeholder="如 *X2*、*HR*（留空显示全部）">
+              </div>
+            </div>
+            <label class="toggle">
+              <div><span>仅显示标准心率设备 (0x180D)</span><small>隐藏不含心率服务的无关蓝牙设备</small></div>
+              <input id="chkScanHrsOnly" type="checkbox" checked>
+            </label>
+            <div id="hrScanList" class="scan-list"></div>
+          </div>
+
+          <div class="hr-step">
+            <div class="hr-step-title">
+              <strong>② 心率模拟功能（50–220 bpm，开启后覆盖真实心率带）</strong>
+            </div>
+            <label class="toggle">
+              <div><span>启用模拟心率</span><small>开启后按下方滑块数值写入 <code>XXPRO-CTRL</code>（FTMS 与 0x180D）</small></div>
+              <input id="chkSimHrEnable" type="checkbox">
+            </label>
+            <div class="field" style="margin-bottom:0">
+              <label>模拟心率 (50–220 bpm) <b id="lblSynthHr">关闭</b></label>
+              <input id="inSynthHr" type="range" min="50" max="220" step="1" value="140">
+            </div>
+          </div>
         </div>
       </div>
 
@@ -403,10 +449,6 @@
           <div class="field">
             <label>模拟速度 (km/h) <b id="lblSynthSpd">30.0 km/h</b></label>
             <input id="inSynthSpd" type="range" min="0" max="7000" step="50" value="3000">
-          </div>
-          <div class="field">
-            <label>模拟心率 (bpm，0=关闭) <b id="lblSynthHr">关闭</b></label>
-            <input id="inSynthHr" type="range" min="0" max="200" step="1" value="0">
           </div>
         </div>
         <div id="rampStatus" class="ramp-status"></div>

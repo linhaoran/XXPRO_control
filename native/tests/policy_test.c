@@ -104,17 +104,31 @@ int main(void) {
     assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 8);
     assert(pkt[0] == 0x44 && pkt[1] == 0x00 && s_out.watts == 200);
 
-    // Scale 120% + 10W offset + HR 145
+    // Scale 120% + 10W offset + HR 145 (gated by SYS_FLAG_EXPOSE_HRS)
     cfg.sim.mode = SIM_SCALE;
     cfg.sim.power_scale_pct = 120;
     cfg.sim.power_offset_w = 10;
     cfg.sim.synth_hr_bpm = 145;
     cfg.sim.flags = 0; // keep scaled speed
+    assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 8);
+    assert(s_out.watts == 250 && s_out.hr_bpm == 0);
+    cfg.sys_flags |= SYS_FLAG_EXPOSE_HRS;
     assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 9);
     assert(pkt[0] == 0x44 && pkt[1] == 0x02 && pkt[8] == 145);
     assert(s_out.watts == 250);
 
+    // Real HR strap passthrough when EXPOSE_HRS=1 and synth_hr_bpm=0
+    cfg.sim.mode = SIM_PASSTHROUGH;
+    cfg.sim.synth_hr_bpm = 0;
+    bike_sample_t raw_hr = { 3000, 170, 200, 136 };
+    assert(transform_bike_data(&cfg, CONTROL, &raw_hr, 0, &s_out, pkt) == 9);
+    assert(pkt[1] == 0x02 && pkt[8] == 136 && s_out.hr_bpm == 136);
+    cfg.sys_flags &= (uint8_t)~SYS_FLAG_EXPOSE_HRS;
+    assert(transform_bike_data(&cfg, CONTROL, &raw_hr, 0, &s_out, pkt) == 8);
+    assert(pkt[1] == 0x00 && s_out.hr_bpm == 0);
+
     // Synthetic mode with auto_speed
+    cfg.sys_flags |= SYS_FLAG_EXPOSE_HRS;
     cfg.sim.mode = SIM_SYNTHETIC;
     cfg.sim.synth_power_w = 200;
     cfg.sim.synth_cadence_rpm = 90;
@@ -179,15 +193,28 @@ int main(void) {
     assert(pack_cps_measurement(&cps, 0, 0, 1000, cps_pkt) == 8);
     assert(cps.crank_revs == 3 && cps.last_event_1024 == 2048);
 
-    // 8. ADV scanner info extraction (name + FTMS UUID16 detection)
+    // 8. ADV scanner info extraction (name + FTMS/HRS UUID16 detection)
     uint8_t adv_ftms[] = { 2, 1, 6, 3, 3, 0x26, 0x18, 11, 9, 'X', 'X', 'P', 'R', 'O', '-', 'C', 'T', 'R', 'L' };
     char scanned[24];
-    bool has_ftms = false;
-    assert(adv_extract_info(adv_ftms, sizeof(adv_ftms), scanned, sizeof(scanned), &has_ftms));
-    assert(has_ftms && strcmp(scanned, "XXPRO-CTRL") == 0);
+    uint8_t svc_mask = 0;
+    assert(adv_extract_info(adv_ftms, sizeof(adv_ftms), scanned, sizeof(scanned), &svc_mask));
+    assert((svc_mask & ADV_SVC_FTMS) && !(svc_mask & ADV_SVC_HRS) && strcmp(scanned, "XXPRO-CTRL") == 0);
+    uint8_t adv_hrs[] = { 2, 1, 6, 3, 3, 0x0d, 0x18, 7, 9, 'X', '2', '-', 'P', 'R', 'O' };
+    assert(adv_extract_info(adv_hrs, sizeof(adv_hrs), scanned, sizeof(scanned), &svc_mask));
+    assert(!(svc_mask & ADV_SVC_FTMS) && (svc_mask & ADV_SVC_HRS) && strcmp(scanned, "X2-PRO") == 0);
     uint8_t adv_other[] = { 2, 1, 6, 6, 9, 'F', 'R', '2', '5', '5' };
-    assert(adv_extract_info(adv_other, sizeof(adv_other), scanned, sizeof(scanned), &has_ftms));
-    assert(!has_ftms && strcmp(scanned, "FR255") == 0);
+    assert(adv_extract_info(adv_other, sizeof(adv_other), scanned, sizeof(scanned), &svc_mask));
+    assert(svc_mask == 0 && strcmp(scanned, "FR255") == 0);
+
+    // 8b. BLE Heart Rate Measurement (0x2A37) parser (8-bit & 16-bit)
+    uint8_t hrm8[] = { 0x06, 142 };
+    uint8_t hrm16[] = { 0x01, 210, 0x00 };
+    uint8_t hrm_hi[] = { 0x01, 0x2C, 0x01 }; // 300 -> clamped to 250
+    uint8_t hrm_bad[] = { 0x01, 120 };
+    assert(parse_hrs_measurement(hrm8, sizeof(hrm8)) == 142);
+    assert(parse_hrs_measurement(hrm16, sizeof(hrm16)) == 210);
+    assert(parse_hrs_measurement(hrm_hi, sizeof(hrm_hi)) == 250);
+    assert(parse_hrs_measurement(hrm_bad, sizeof(hrm_bad)) == 0);
 
     // 9. Power smoothing window (4 Hz moving average + window shrink reset)
     power_smoother_t sm = {0};
@@ -269,15 +296,23 @@ int main(void) {
     assert(pack_csc_measurement(&csc, 0, 0, 1000, csc_pkt) == 11);
     assert(csc.wheel_revs == 9 && csc.crank_revs == 3);
 
-    // 13. v3.7 sys_flags round-trip (EXPOSE_HRS, EP0_DISABLE, EP1_DISABLE)
+    // 13. v3.8 sys_flags, hr_name round-trip & 50-220 bpm sim HR clamping
     config_defaults(&cfg);
     assert((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) == 0);
     assert((cfg.sys_flags & SYS_FLAG_EP0_DISABLE) == 0);
     assert((cfg.sys_flags & SYS_FLAG_EP1_DISABLE) == 0);
     cfg.sys_flags = 0xFF;
+    cfg.sim.synth_hr_bpm = 30; // clamps to 50
+    memcpy(cfg.hr_name, "XOSS-X2PRO", 11);
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
     assert(dec.sys_flags == 0x3F);
+    assert(dec.sim.synth_hr_bpm == 50);
+    assert(strcmp(dec.hr_name, "XOSS-X2PRO") == 0);
+    cfg.sim.synth_hr_bpm = 240; // clamps to 220
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(dec.sim.synth_hr_bpm == 220);
 
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);

@@ -4,6 +4,22 @@
 
 ---
 
+## [v3.8.0] - 2026-12-30
+
+### 新增与优化
+- **「心率传输开关」严格门控 `0x180D` 与 FTMS 心率输出**：开关关闭时，不仅隐藏 GATT `0x180D` 并通知 `ble_svc_gatt_changed()`，同时在 `transform_bike_data()` 中强制清零 `hr_bpm`，确保 `XXPRO-CTRL`（FTMS `0x2AD2`）与 `0x180D` 均不携带心率。
+- **真实心率带 BLE 扫描、匹配与同步桥接（`native/main/hr_client.c`）**：
+  - 将 `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` 提升至 **5**（骑行台 + 心率带 + EP0 + EP1 + EP2 五路并发）。
+  - 扩展 `ADMIN_CONFIG_LEN` 至 `100 B`（新增 `hr_name[24]`，启动时自动兼容迁移旧 `76 B` NVS 配置）；扩展 `ADMIN_STATE_LEN` 至 `76 B`（上报 `hrLive / hrJoining / hrRssi / rawHrBpm`）。
+  - 与骑行台共用单路 BLE 扫描器（`SCAN <rssi> <svcMask> <name>`，`svcMask` 区分 `FTMS=1` / `HRS=2`），在「下行管理」页签提供**心率带扫描 + 通配符筛选 + 一键选定**，订阅 `0x180D / 0x2A37`（支持 8-bit / 16-bit 格式）并将真实心率同步写入 `XXPRO-CTRL`（FTMS `0x2AD2`）与 `0x180D`。
+- **心率模拟功能（50–220 bpm）**：位于心率带匹配下方，独立开关控制；开启时覆盖真实心率带输出，固件与控制台均严格限幅为 `50–220 bpm`。
+- **PWA `sw.js` 切换为网络优先（Network-First）**：避免浏览器长期命中旧版缓存导致新增开关看不到。
+
+### 测试
+- 扩展离线回归测试覆盖 `parse_hrs_measurement()`、`ADV_SVC_FTMS / ADV_SVC_HRS`、`50–220 bpm` 限幅、`100 B` 配置 / `76 B` 状态编解码与 `SYS_FLAG_EXPOSE_HRS` 门控，`node native/tests/run_tests.cjs` 全部通过（严格 C11 零警告 + constexpr `static_assert`）。
+
+---
+
 ## [v3.7.0] - 2026-12-30
 
 ### 修复

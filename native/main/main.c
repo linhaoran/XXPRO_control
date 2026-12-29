@@ -75,6 +75,7 @@ static uint8_t ble_dump_pending[224];
 static uint16_t ble_dump_pending_len;
 static uint16_t ble_dump_chunk_cap = 220;
 static int8_t cached_rssi[3] = { -127, -127, -127 }; // [0]=trainer, [1]=ep0, [2]=ep1
+static int8_t cached_hr_rssi = -127;
 
 static struct command {
     uint8_t raw[7];
@@ -172,8 +173,9 @@ static void config_load_nvs(void) {
     nvs_handle_t nh;
     if (nvs_open("xxpro", NVS_READONLY, &nh) != ESP_OK) return;
     uint8_t blob[ADMIN_CONFIG_LEN];
+    memset(blob, 0, sizeof(blob));
     size_t sz = sizeof(blob);
-    if (nvs_get_blob(nh, "cfg", blob, &sz) == ESP_OK && sz == sizeof(blob)) {
+    if (nvs_get_blob(nh, "cfg", blob, &sz) == ESP_OK && (sz == ADMIN_CONFIG_LEN || sz == 76u)) {
         xxpro_config_t loaded;
         if (config_decode(blob, &loaded)) {
             cfg = loaded;
@@ -278,6 +280,13 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     put16(out + 68, (uint16_t)(stats.last_rtt_ms > 65535 ? 65535 : stats.last_rtt_ms));
     out[70] = boot_reset_reason;
     out[71] = btn_event_count;
+    uint8_t f3 = 0;
+    if (hr_client_is_live()) f3 |= 0x01;
+    if (hr_client_joining()) f3 |= 0x02;
+    out[72] = f3;
+    out[73] = (uint8_t)cached_hr_rssi;
+    out[74] = hr_client_bpm();
+    out[75] = 0;
 }
 
 static void admin_cmd_ack(uint8_t cmd, uint8_t rc) {
@@ -571,7 +580,7 @@ static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
 #else
     else if (uuid == 0x2a24) s = "XXPRO";
 #endif
-    else if (uuid == 0x2a26) s = "3.7.0";
+    else if (uuid == 0x2a26) s = "3.8.0";
     if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -591,6 +600,7 @@ static void handle_admin_cmd(const uint8_t *buf, size_t len) {
         bool ok = config_erase_nvs();
         config_defaults(&cfg);
         safety_unload_web_manual("reset defaults", false);
+        hr_client_close();
         apply_hrs_visibility();
         sync_ep_enable_state();
         configure(0);
@@ -809,6 +819,7 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
 
             bool name0_chg = strcmp(cfg.trainer_name, next.trainer_name) != 0;
             bool name1_chg = strcmp(cfg.ctrl_name, next.ctrl_name) != 0;
+            bool hr_name_chg = strcmp(cfg.hr_name, next.hr_name) != 0;
             bool hrs_chg = ((cfg.sys_flags ^ next.sys_flags) & SYS_FLAG_EXPOSE_HRS) != 0;
             bool ep_en_chg = ((cfg.sys_flags ^ next.sys_flags) & (SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE)) != 0;
             bool leaving_web = (cfg.ctrl_mode == CTRL_MODE_WEB && next.ctrl_mode != CTRL_MODE_WEB);
@@ -820,7 +831,12 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             else if (cfg.ctrl_mode == CTRL_MODE_WEB) web_manual_active = true;
             else if (mode_chg) clear_control();
 
-            if (hrs_chg) apply_hrs_visibility();
+            if (hrs_chg) {
+                apply_hrs_visibility();
+                if (hrs_svc_h) ble_svc_gatt_changed(hrs_svc_h, (uint16_t)(hrs_svc_h + 3u));
+                if (!(cfg.sys_flags & SYS_FLAG_EXPOSE_HRS)) hr_client_close();
+            }
+            if (hr_name_chg) hr_client_close();
             if (ep_en_chg) sync_ep_enable_state();
             if (name0_chg) {
                 configure(0);
@@ -829,6 +845,9 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             if (name1_chg || hrs_chg) configure(1);
             ensure_online_state();
             advertise();
+            if ((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining()) {
+                trainer_scan();
+            }
             bridge_log("CFG mode=%u hrs=%u ep0=%u ep1=%u sim=%u",
                        cfg.ctrl_mode,
                        (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) ? 1u : 0u,
@@ -1070,6 +1089,12 @@ void bridge_bike_data(const bike_sample_t *sample) {
     stats.last = now;
     stats.frames++;
     stats.raw = *sample;
+    if (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) {
+        uint8_t strap_bpm = hr_client_bpm();
+        if (strap_bpm > 0) stats.raw.hr_bpm = strap_bpm;
+    } else {
+        stats.raw.hr_bpm = 0;
+    }
 
     bike_sample_t smoothed = stats.raw;
     smoothed.watts = power_smooth_push(&pwr_smooth, stats.raw.watts, cfg.sim.power_smooth_s);
@@ -1249,6 +1274,7 @@ static void tick(struct ble_npl_event *event) {
     update_light();
 #ifndef CONFIG_XXPRO_RADIO_TEST
     trainer_tick();
+    hr_client_tick();
     if (online && now >= stats.next) {
         summary();
         stats.next = now + 30000;
@@ -1272,9 +1298,16 @@ static void tick(struct ble_npl_event *event) {
     if (online && cfg.sim.mode == SIM_SYNTHETIC && now >= next_synth) {
         next_synth = now + 250;
         sim_seq++;
+        bike_sample_t base = stats.raw;
+        if (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) {
+            uint8_t strap_bpm = hr_client_bpm();
+            if (strap_bpm > 0) base.hr_bpm = strap_bpm;
+        } else {
+            base.hr_bpm = 0;
+        }
         for (int i = 0; i < 2; i++) {
             if ((cfg.sim.scope & (1u << i)) != 0) {
-                send_ftms_data_to_ep(i, &stats.raw, sim_seq);
+                send_ftms_data_to_ep(i, &base, sim_seq);
             }
         }
     }
@@ -1283,8 +1316,11 @@ static void tick(struct ble_npl_event *event) {
     static int64_t next_1hz;
     if (online && now >= next_1hz) {
         next_1hz = now + 1000;
-        if ((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && stats.out.hr_bpm > 0) {
-            uint8_t hr_pkt[2] = { 0x00, stats.out.hr_bpm };
+        uint8_t hr_out = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS)
+            ? (stats.out.hr_bpm > 0 ? stats.out.hr_bpm : hr_client_bpm())
+            : 0;
+        if (hr_out > 0) {
+            uint8_t hr_pkt[2] = { 0x00, hr_out };
             for (int i = 0; i < 2; i++) {
                 if (ep[i].conn != NO_LINK && ep[i].hr_notify) {
                     struct os_mbuf *m = ble_hs_mbuf_from_flat(hr_pkt, sizeof(hr_pkt));
@@ -1393,6 +1429,7 @@ static void tick(struct ble_npl_event *event) {
     if (now >= next_rssi) {
         next_rssi = now + 2000;
         cached_rssi[0] = trainer_rssi();
+        cached_hr_rssi = hr_client_rssi();
         for (int i = 0; i < 2; i++) {
             int8_t r = -127;
             if (ep[i].conn != NO_LINK && ble_gap_conn_rssi(ep[i].conn, &r) == 0) cached_rssi[i + 1] = r;
@@ -1501,6 +1538,7 @@ static void on_reset(int reason) {
     online = false;
     web_manual_active = false;
     trainer_reset();
+    hr_client_reset();
     clear_control();
 }
 
@@ -1525,6 +1563,7 @@ static void on_sync(void) {
     ble_gatts_find_svc(BLE_UUID16_DECLARE(0x180d), &hrs_svc_h);
     apply_hrs_visibility();
     trainer_reset();
+    hr_client_reset();
     advertise(); // Start ADMIN endpoint immediately on boot
 #ifdef CONFIG_XXPRO_RADIO_TEST
     ESP_LOGW(TAG, "RADIO TEST: no trainer, no telemetry or control");
@@ -1574,7 +1613,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.7.0 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.8.0 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

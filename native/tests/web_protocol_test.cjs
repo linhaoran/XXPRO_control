@@ -57,7 +57,8 @@ const custom = {
   cadenceScalePct: 95,
   speedScalePct: 108,
   trainerName: 'Think XX01-9999999',
-  ctrlName: 'XXPRO-CUSTOM-1'
+  ctrlName: 'XXPRO-CUSTOM-1',
+  hrName: 'XOSS-X2PRO*'
 };
 const cBytes = app.encodeConfig(custom);
 assert.deepStrictEqual(app.decodeConfig(new DataView(cBytes.buffer)), custom);
@@ -113,6 +114,18 @@ assert.strictEqual(st72.fwMinor, 3);
 assert.strictEqual(st72.lastCtrlRttMs, 285);
 assert.strictEqual(st72.resetReason, 6);
 assert.strictEqual(st72.btnEvents, 4);
+
+const buf76 = new ArrayBuffer(76);
+new Uint8Array(buf76).set(new Uint8Array(buf72));
+const dv76 = new DataView(buf76);
+dv76.setUint8(72, 0x01); // hrLive
+dv76.setInt8(73, -59);
+dv76.setUint8(74, 146);
+const st76 = app.decodeState(dv76);
+assert.strictEqual(st76.hrLive, true);
+assert.strictEqual(st76.hrJoining, false);
+assert.strictEqual(st76.hrRssi, -59);
+assert.strictEqual(st76.rawHrBpm, 146);
 
 // 5. Workout plan parser & Ride Session NP/kJ/distance tracker
 const wk = app.parseWorkoutPlan('100 20, 180x30; 240*15\n9999 2');
@@ -174,8 +187,10 @@ assert.strictEqual(wm.tss, 100);
 assert.strictEqual(wm.workKj, 720);
 
 // 5b. BLE scan line parser, wildcard matcher & Markdown acceptance report
-assert.deepStrictEqual(app.parseScanLine('SCAN -56 1 Think XX01-1004014'), { rssi: -56, hasFtms: true, name: 'Think XX01-1004014' });
-assert.deepStrictEqual(app.parseScanLine('SCAN -70 0 Forerunner 255'), { rssi: -70, hasFtms: false, name: 'Forerunner 255' });
+assert.deepStrictEqual(app.parseScanLine('SCAN -56 1 Think XX01-1004014'), { rssi: -56, hasFtms: true, hasHrs: false, name: 'Think XX01-1004014' });
+assert.deepStrictEqual(app.parseScanLine('SCAN -58 2 XOSS-X2PRO'), { rssi: -58, hasFtms: false, hasHrs: true, name: 'XOSS-X2PRO' });
+assert.deepStrictEqual(app.parseScanLine('SCAN -62 3 DualDev'), { rssi: -62, hasFtms: true, hasHrs: true, name: 'DualDev' });
+assert.deepStrictEqual(app.parseScanLine('SCAN -70 0 Forerunner 255'), { rssi: -70, hasFtms: false, hasHrs: false, name: 'Forerunner 255' });
 assert.strictEqual(app.parseScanLine('SCAN DONE 2'), null);
 assert.strictEqual(app.wildcardMatch('', 'Think XX01-1004014'), true);
 assert.strictEqual(app.wildcardMatch('think*', 'Think XX01-1004014'), true);
@@ -282,7 +297,7 @@ assert.strictEqual(app.crc32(new TextEncoder().encode('123456789')), 0xCBF43926)
   await assert.rejects(p2, /boom/);
   assert.strictEqual(await p3, 'ok3');
   assert.deepStrictEqual(order, ['1-start', '1-end', '2-start', '3-start', '3-end']);
-  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B/72B state, 76B config, Flash log B1, RSSI, CSV, GATT queue)');
+  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B/72B/76B state, 100B config, HR scan/bridge, Flash log B1, RSSI, CSV, GATT queue)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

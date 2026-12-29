@@ -84,8 +84,10 @@ function prepControlForConstexpr() {
     .replace(/memcpy\(c->ctrl_name,\s*"XXPRO-CTRL",\s*11\)/g, 'c_memcpy_ch(c->ctrl_name, "XXPRO-CTRL", 11)')
     .replace(/memcpy\(out \+ 30,\s*c->trainer_name,\s*TRAINER_NAME_MAX\)/g, 'c_memcpy_uc(out + 30, c->trainer_name, TRAINER_NAME_MAX)')
     .replace(/memcpy\(out \+ 54,\s*c->ctrl_name,\s*CTRL_NAME_MAX\)/g, 'c_memcpy_uc(out + 54, c->ctrl_name, CTRL_NAME_MAX)')
+    .replace(/memcpy\(out \+ 76,\s*c->hr_name,\s*HR_NAME_MAX\)/g, 'c_memcpy_uc(out + 76, c->hr_name, HR_NAME_MAX)')
     .replace(/memcpy\(out->trainer_name,\s*in \+ 30,\s*TRAINER_NAME_MAX\)/g, 'c_memcpy_cu(out->trainer_name, in + 30, TRAINER_NAME_MAX)')
     .replace(/memcpy\(out->ctrl_name,\s*in \+ 54,\s*CTRL_NAME_MAX\)/g, 'c_memcpy_cu(out->ctrl_name, in + 54, CTRL_NAME_MAX)')
+    .replace(/memcpy\(out->hr_name,\s*in \+ 76,\s*HR_NAME_MAX\)/g, 'c_memcpy_cu(out->hr_name, in + 76, HR_NAME_MAX)')
     .replace(/memcpy\(out,\s*in,\s*n\)/g, 'c_memcpy_u8(out, in, n)')
     .replace(/\bstrlen\(/g, 'c_strlen(')
     .replace(/\bstrcmp\(/g, 'c_strcmp(');
@@ -148,6 +150,7 @@ try {
     policyT = policyT.slice(policyT.indexOf('int main(void)'))
       .replace('int main(void)', 'constexpr int run_policy_test(void)')
       .replace(/assert\(([^;]+)\);/g, 'if (!($1)) return __LINE__;')
+      .replace(/memcpy\(cfg\.hr_name,\s*"XOSS-X2PRO",\s*11\)/g, 'c_memcpy_ch(cfg.hr_name, "XOSS-X2PRO", 11)')
       .replace(/puts\([^;]+\);/g, '')
       .replace(/\bstrcmp\(/g, 'c_strcmp(');
     const policyPath = path.join(tmpDir, 'policy_test.cpp');

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xxpro-ble-console-v3.7.0-log1';
+const CACHE_NAME = 'xxpro-ble-console-v3.8.0';
 const ASSETS = [
   './',
   './index.html',
@@ -22,20 +22,18 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Network-first so UI/protocol updates always take effect immediately when online
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const fetched = fetch(event.request)
-        .then((resp) => {
-          if (resp && resp.status === 200 && resp.type === 'basic') {
-            const copy = resp.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return resp;
-        })
-        .catch(() => cached);
-      return cached || fetched;
-    })
+    fetch(event.request)
+      .then((resp) => {
+        if (resp && resp.status === 200 && resp.type === 'basic') {
+          const copy = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return resp;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

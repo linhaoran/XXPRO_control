@@ -21,6 +21,16 @@ bool trainer_is_live(void);
 const char *trainer_live_name(void);
 int8_t trainer_rssi(void);
 
+void hr_client_reset(void);
+void hr_client_close(void);
+int hr_client_connect(const ble_addr_t *addr, const char *name);
+void hr_client_tick(void);
+bool hr_client_connecting(void);
+bool hr_client_joining(void);
+bool hr_client_is_live(void);
+uint8_t hr_client_bpm(void);
+int8_t hr_client_rssi(void);
+
 void bridge_online(void);
 void bridge_offline(void);
 void bridge_bike_data(const bike_sample_t *sample);

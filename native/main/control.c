@@ -63,7 +63,7 @@ void config_sanitize(xxpro_config_t *c) {
     c->sim.synth_cadence_rpm = (uint16_t)clamp_int(c->sim.synth_cadence_rpm, 0, 200);
     c->sim.synth_speed_100 = (uint16_t)clamp_int(c->sim.synth_speed_100, 0, 10000);
     if (c->sim.synth_hr_bpm > 220) c->sim.synth_hr_bpm = 220;
-    if (c->sim.synth_hr_bpm > 0 && c->sim.synth_hr_bpm < 35) c->sim.synth_hr_bpm = 35;
+    if (c->sim.synth_hr_bpm > 0 && c->sim.synth_hr_bpm < 50) c->sim.synth_hr_bpm = 50;
     if (c->sim.power_smooth_s > 10) c->sim.power_smooth_s = 10;
     c->sim.power_scale_pct = (uint16_t)clamp_int(c->sim.power_scale_pct, 25, 300);
     c->sim.power_offset_w = (int16_t)clamp_int(c->sim.power_offset_w, -200, 200);
@@ -71,6 +71,14 @@ void config_sanitize(xxpro_config_t *c) {
     c->sim.speed_scale_pct = (uint16_t)clamp_int(c->sim.speed_scale_pct, 50, 200);
     sanitize_name(c->trainer_name, TRAINER_NAME_MAX, "Think XX01-1004014");
     sanitize_name(c->ctrl_name, CTRL_NAME_MAX, "XXPRO-CTRL");
+    c->hr_name[HR_NAME_MAX - 1] = '\0';
+    size_t hn = 0;
+    while (hn < HR_NAME_MAX - 1 && c->hr_name[hn]) {
+        unsigned char ch = (unsigned char)c->hr_name[hn];
+        if (ch < 32 || ch > 126) break;
+        hn++;
+    }
+    c->hr_name[hn] = '\0';
 }
 
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
@@ -97,6 +105,7 @@ void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
     put16u(out + 28, c->sim.speed_scale_pct);
     memcpy(out + 30, c->trainer_name, TRAINER_NAME_MAX);
     memcpy(out + 54, c->ctrl_name, CTRL_NAME_MAX);
+    memcpy(out + 76, c->hr_name, HR_NAME_MAX);
 }
 
 bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
@@ -123,6 +132,7 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
     out->sim.speed_scale_pct = le16u(in + 28);
     memcpy(out->trainer_name, in + 30, TRAINER_NAME_MAX);
     memcpy(out->ctrl_name, in + 54, CTRL_NAME_MAX);
+    memcpy(out->hr_name, in + 76, HR_NAME_MAX);
     config_sanitize(out);
     return true;
 }
@@ -172,8 +182,8 @@ bool trainer_name(const uint8_t *a, size_t n) {
     return trainer_name_match(a, n, "Think XX01-1004014");
 }
 
-bool adv_extract_info(const uint8_t *a, size_t n, char *name_out, size_t name_cap, bool *has_ftms) {
-    if (has_ftms) *has_ftms = false;
+bool adv_extract_info(const uint8_t *a, size_t n, char *name_out, size_t name_cap, uint8_t *svc_flags) {
+    if (svc_flags) *svc_flags = 0;
     if (name_out && name_cap) name_out[0] = '\0';
     bool got_name = false;
     while (n && a[0] && a[0] < n) {
@@ -189,17 +199,29 @@ bool adv_extract_info(const uint8_t *a, size_t n, char *name_out, size_t name_ca
             }
             name_out[out_i] = '\0';
             if (out_i > 0) got_name = true;
-        } else if ((type == 0x02 || type == 0x03) && len >= 3 && has_ftms) {
+        } else if ((type == 0x02 || type == 0x03) && len >= 3 && svc_flags) {
             for (size_t i = 2; i + 1 <= len; i += 2) {
-                if (a[i] == 0x26 && a[i + 1] == 0x18) *has_ftms = true;
+                if (a[i] == 0x26 && a[i + 1] == 0x18) *svc_flags |= ADV_SVC_FTMS;
+                if (a[i] == 0x0d && a[i + 1] == 0x18) *svc_flags |= ADV_SVC_HRS;
             }
-        } else if (type == 0x16 && len >= 3 && has_ftms) {
-            if (a[2] == 0x26 && a[3] == 0x18) *has_ftms = true;
+        } else if (type == 0x16 && len >= 3 && svc_flags) {
+            if (a[2] == 0x26 && a[3] == 0x18) *svc_flags |= ADV_SVC_FTMS;
+            if (a[2] == 0x0d && a[3] == 0x18) *svc_flags |= ADV_SVC_HRS;
         }
         n -= len + 1;
         a += len + 1;
     }
     return got_name;
+}
+
+uint8_t parse_hrs_measurement(const uint8_t *raw, size_t n) {
+    if (!raw || n < 2) return 0;
+    if ((raw[0] & 0x01u) == 0) {
+        return raw[1];
+    }
+    if (n < 3) return 0;
+    uint16_t bpm = le16u(raw + 1);
+    return (uint8_t)(bpm > 250u ? 250u : bpm);
 }
 
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep) {
@@ -415,7 +437,6 @@ size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
         s.watts = (int16_t)w;
         s.rpm2 = (uint16_t)(rpm * 2);
         s.speed100 = (uint16_t)clamp_int(spd, 0, 10000);
-        s.hr_bpm = cfg->sim.synth_hr_bpm;
     } else if (apply && cfg->sim.mode == SIM_SCALE) {
         int w = (int)s.watts;
         if (w > 0 || cfg->sim.power_offset_w > 0) {
@@ -429,9 +450,12 @@ size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
         s.watts = (int16_t)w;
         s.rpm2 = (uint16_t)clamp_int(rpm2, 0, 400);
         s.speed100 = (uint16_t)clamp_int(spd, 0, 10000);
-        if (cfg->sim.synth_hr_bpm > 0) s.hr_bpm = cfg->sim.synth_hr_bpm;
-    } else {
-        if (apply && cfg->sim.synth_hr_bpm > 0) s.hr_bpm = cfg->sim.synth_hr_bpm;
+    }
+
+    if (!(cfg->sys_flags & SYS_FLAG_EXPOSE_HRS)) {
+        s.hr_bpm = 0;
+    } else if (apply && cfg->sim.synth_hr_bpm >= 50) {
+        s.hr_bpm = cfg->sim.synth_hr_bpm;
     }
 
     if (out) *out = s;

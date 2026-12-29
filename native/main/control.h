@@ -8,11 +8,15 @@
 #define GRADE_LIMIT 300
 
 #define ADMIN_PROTO_VER 1
-#define ADMIN_STATE_LEN 72
-#define ADMIN_CONFIG_LEN 76
-#define ADMIN_FW_MINOR 7
+#define ADMIN_STATE_LEN 76
+#define ADMIN_CONFIG_LEN 100
+#define ADMIN_FW_MINOR 8
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
+#define HR_NAME_MAX 24
+
+#define ADV_SVC_FTMS 0x01u
+#define ADV_SVC_HRS  0x02u
 
 enum endpoint { VIEW = 0, CONTROL = 1, ADMIN = 2, UNKNOWN = 3 };
 enum ctrl_mode { CTRL_MODE_EP1 = 0, CTRL_MODE_AUTO = 1, CTRL_MODE_WEB = 2, CTRL_MODE_LOCKED = 3, CTRL_MODE_EP0 = 4 };
@@ -64,6 +68,7 @@ typedef struct {
     sim_config_t sim;
     char trainer_name[TRAINER_NAME_MAX];
     char ctrl_name[CTRL_NAME_MAX];
+    char hr_name[HR_NAME_MAX];
 } xxpro_config_t;
 
 typedef struct {
@@ -114,7 +119,8 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out);
 bool name_has_wildcard(const char *s);
 bool trainer_name_match(const uint8_t *raw, size_t n, const char *expected);
 bool trainer_name(const uint8_t *raw, size_t n);
-bool adv_extract_info(const uint8_t *raw, size_t n, char *name_out, size_t name_cap, bool *has_ftms);
+bool adv_extract_info(const uint8_t *raw, size_t n, char *name_out, size_t name_cap, uint8_t *svc_flags);
+uint8_t parse_hrs_measurement(const uint8_t *raw, size_t n);
 
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep);
 uint8_t endpoint_to_owner(enum endpoint ep);

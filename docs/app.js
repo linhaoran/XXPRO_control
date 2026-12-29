@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.7)
+/* XX PRO Web Bluetooth PWA Console (v3.8)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -11,8 +11,8 @@ const ADMIN_LOG_UUID   = 'f0debc9a-7856-3412-7856-341278560004';
 
 const PROTO_VER = 1;
 const STATE_MIN_LEN = 64;
-const STATE_LEN = 72;
-const CFG_LEN = 76;
+const STATE_LEN = 76;
+const CFG_LEN = 100;
 
 const SYS_FLAG_AUTO_RECONNECT = 0x01;
 const SYS_FLAG_MERGE_DUPS     = 0x02;
@@ -55,6 +55,8 @@ function decodeState(dv) {
   const f2 = dv.getUint8(3);
   const hasV32 = dv.byteLength >= 68;
   const hasV33 = dv.byteLength >= 72;
+  const hasV38 = dv.byteLength >= 76;
+  const f3 = hasV38 ? dv.getUint8(72) : 0;
   return {
     ver: dv.getUint8(0),
     chip: dv.getUint8(1),
@@ -107,7 +109,11 @@ function decodeState(dv) {
     fwMinor: hasV32 ? dv.getUint8(67) : 1,
     lastCtrlRttMs: hasV33 ? dv.getUint16(68, true) : 0,
     resetReason: hasV33 ? dv.getUint8(70) : 0,
-    btnEvents: hasV33 ? dv.getUint8(71) : 0
+    btnEvents: hasV33 ? dv.getUint8(71) : 0,
+    hrLive: !!(f3 & 0x01),
+    hrJoining: !!(f3 & 0x02),
+    hrRssi: hasV38 ? dv.getInt8(73) : -127,
+    rawHrBpm: hasV38 ? dv.getUint8(74) : 0
   };
 }
 
@@ -133,7 +139,8 @@ function defaultConfig() {
     cadenceScalePct: 100,
     speedScalePct: 100,
     trainerName: 'Think XX01-1004014',
-    ctrlName: 'XXPRO-CTRL'
+    ctrlName: 'XXPRO-CTRL',
+    hrName: ''
   };
 }
 
@@ -161,7 +168,8 @@ function decodeConfig(dv) {
     cadenceScalePct: dv.getUint16(26, true),
     speedScalePct: dv.getUint16(28, true),
     trainerName: decodeFixedStr(u8, 30, 24),
-    ctrlName: decodeFixedStr(u8, 54, 20)
+    ctrlName: decodeFixedStr(u8, 54, 20),
+    hrName: dv.byteLength >= 100 ? decodeFixedStr(u8, 76, 24) : ''
   };
 }
 
@@ -191,6 +199,7 @@ function encodeConfig(c) {
   dv.setUint16(28, c.speedScalePct, true);
   encodeFixedStr(u8, 30, 24, c.trainerName);
   encodeFixedStr(u8, 54, 20, c.ctrlName);
+  encodeFixedStr(u8, 76, 24, c.hrName || '');
   return u8;
 }
 
@@ -329,9 +338,10 @@ function wildcardMatch(pattern, text) {
 }
 
 function parseScanLine(text) {
-  const m = /^SCAN\s+(-?\d+)\s+([01])\s+(.+)$/.exec(String(text || '').trim());
+  const m = /^SCAN\s+(-?\d+)\s+(\d+)\s+(.+)$/.exec(String(text || '').trim());
   if (!m) return null;
-  return { rssi: Number(m[1]), hasFtms: m[2] === '1', name: m[3].trim() };
+  const svcMask = Number(m[2]);
+  return { rssi: Number(m[1]), hasFtms: (svcMask & 1) !== 0, hasHrs: (svcMask & 2) !== 0, name: m[3].trim() };
 }
 
 function buildAcceptanceMarkdown(qaItems, qaRecords, state, cfgObj) {
@@ -819,6 +829,63 @@ if (typeof document !== 'undefined') {
       row.appendChild(btn);
       box.appendChild(row);
     }
+    renderHrScanList();
+  }
+
+  function renderHrScanList() {
+    const box = $('hrScanList');
+    if (!box) return;
+    box.innerHTML = '';
+    const pat = ($('inHrScanFilter') && $('inHrScanFilter').value) || '';
+    const hrsOnly = $('chkScanHrsOnly') ? $('chkScanHrsOnly').checked : true;
+    const list = scannedDevices
+      .filter((dev) => (!hrsOnly || dev.hasHrs) && wildcardMatch(pat, dev.name))
+      .sort((a, b) => (b.hasHrs - a.hasHrs) || (b.rssi - a.rssi));
+    for (const dev of list) {
+      const row = document.createElement('div');
+      row.className = 'scan-item';
+      const left = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = dev.name;
+      left.appendChild(strong);
+      if (dev.hasHrs) {
+        const pill = document.createElement('span');
+        pill.className = 'pill-hrs';
+        pill.textContent = 'HRS';
+        left.appendChild(pill);
+      }
+      const sm = document.createElement('small');
+      sm.textContent = `${dev.rssi} dBm`;
+      left.appendChild(sm);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn sm primary';
+      btn.textContent = '选为心率带';
+      btn.addEventListener('click', () => {
+        $('inHrName').value = dev.name;
+        cfg.hrName = dev.name;
+        $('chkExposeHrs').checked = true;
+        $('chkSimHrEnable').checked = false;
+        cfg.synthHrBpm = 0;
+        updateHrUiState();
+        writeConfig();
+      });
+      row.appendChild(left);
+      row.appendChild(btn);
+      box.appendChild(row);
+    }
+  }
+
+  function updateHrUiState() {
+    const hrsOn = $('chkExposeHrs') ? $('chkExposeHrs').checked : false;
+    const simOn = $('chkSimHrEnable') ? $('chkSimHrEnable').checked : false;
+    const body = $('hrPanelBody');
+    if (body) body.style.display = hrsOn ? 'block' : 'none';
+    if ($('inSynthHr')) $('inSynthHr').disabled = !hrsOn || !simOn;
+    if ($('lblSynthHr')) {
+      $('lblSynthHr').textContent = (hrsOn && simOn) ? `${$('inSynthHr').value} bpm` : '关闭';
+    }
+    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已暴露' : '已隐藏';
   }
 
   function renderQaList() {
@@ -1169,6 +1236,12 @@ if (typeof document !== 'undefined') {
     $('stEp0').textContent = ep0Off ? '已停用' : (st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接');
     $('stEp1').textContent = ep1Off ? '已停用' : (st.ep1Conn ? (st.ep1Sub ? '已订阅数据' : '已连接') : '未连接');
     if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已暴露' : '已隐藏';
+    if ($('stHrStrap')) {
+      if (!hrsOn) $('stHrStrap').textContent = '未启用';
+      else if (st.hrLive) $('stHrStrap').textContent = `${st.rawHrBpm || '—'} bpm (${st.hrRssi > -120 ? st.hrRssi + 'dBm' : '在线'})`;
+      else if (st.hrJoining) $('stHrStrap').textContent = '连接中...';
+      else $('stHrStrap').textContent = cfg.hrName ? '搜索中' : '未选定';
+    }
     $('stOwner').textContent = OWNER_NAMES[st.ctrlOwner] || '无';
     $('stGranted').textContent = st.granted ? '是' : '否';
 
@@ -1261,8 +1334,11 @@ if (typeof document !== 'undefined') {
     $('lblSynthCad').textContent = `${cfg.synthCadenceRpm} rpm`;
     $('inSynthSpd').value = cfg.synthSpeed100;
     $('lblSynthSpd').textContent = `${(cfg.synthSpeed100 / 100).toFixed(1)} km/h`;
-    $('inSynthHr').value = cfg.synthHrBpm;
-    $('lblSynthHr').textContent = cfg.synthHrBpm > 0 ? `${cfg.synthHrBpm} bpm` : '关闭';
+    $('inHrName').value = cfg.hrName || '';
+    const simHrOn = cfg.synthHrBpm >= 50;
+    $('chkSimHrEnable').checked = simHrOn;
+    $('inSynthHr').value = simHrOn ? Math.min(220, Math.max(50, cfg.synthHrBpm)) : 140;
+    updateHrUiState();
     $('inSmoothS').value = cfg.powerSmoothS || 0;
     $('lblSmoothS').textContent = (cfg.powerSmoothS || 0) > 0 ? `${cfg.powerSmoothS} 秒平滑` : '0 秒 (关闭)';
 
@@ -1307,7 +1383,10 @@ if (typeof document !== 'undefined') {
     cfg.synthPowerW = Number($('inSynthW').value);
     cfg.synthCadenceRpm = Number($('inSynthCad').value);
     cfg.synthSpeed100 = Number($('inSynthSpd').value);
-    cfg.synthHrBpm = Number($('inSynthHr').value);
+    const hrsOn = $('chkExposeHrs').checked;
+    const simHrOn = $('chkSimHrEnable').checked;
+    cfg.synthHrBpm = (hrsOn && simHrOn) ? Math.min(220, Math.max(50, Number($('inSynthHr').value))) : 0;
+    cfg.hrName = $('inHrName').value.trim().slice(0, 23);
     cfg.powerSmoothS = Number($('inSmoothS').value);
     cfg.simFlags =
       ($('chkJitter').checked ? SIM_FLAG_JITTER : 0) |
@@ -1394,7 +1473,7 @@ if (typeof document !== 'undefined') {
         renderConfigToUI();
         appendLog(`MANUAL SIM grade=${(g / 100).toFixed(2)}%`);
       } else if (cmd === 0x06) {
-        appendLog('HIST [0s] BOOT v3.7.0 rst=1');
+        appendLog('HIST [0s] BOOT v3.8.0 rst=1');
         appendLog('HIST [12s] LIVE FTMS caps=2008 lo=0 hi=1500');
       } else if (cmd === 0x20) {
         renderFlashLogInfo({ ok: true, usedSectors: 12, totalSectors: 512, usedBytes: 48200, bootId: 7 });
@@ -1437,8 +1516,9 @@ if (typeof document !== 'undefined') {
         appendLog('SCAN START 5s');
         setTimeout(() => appendLog('SCAN -56 1 Think XX01-1004014'), 250);
         setTimeout(() => appendLog('SCAN -71 1 Wahoo KICKR DEMO'), 550);
-        setTimeout(() => appendLog('SCAN -64 0 Forerunner 255'), 800);
-        setTimeout(() => appendLog('SCAN DONE 3'), 1000);
+        setTimeout(() => appendLog('SCAN -58 2 XOSS-X2PRO'), 700);
+        setTimeout(() => appendLog('SCAN -64 2 Forerunner 255'), 850);
+        setTimeout(() => appendLog('SCAN DONE 4'), 1000);
       } else if (cmd === 0x02) {
         cfg = defaultConfig();
         renderConfigToUI();
@@ -1771,8 +1851,10 @@ if (typeof document !== 'undefined') {
         queueLen: 0, disconnects: 0, freeHeap: 164800, minHeap: 149200,
         trainerLo: 0, trainerHi: 1500,
         trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
-        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 7,
-        lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents
+        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 8,
+        lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents,
+        hrLive: !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) && !!cfg.hrName,
+        hrJoining: false, hrRssi: -58, rawHrBpm: (cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) && cfg.hrName ? 142 : 0
       });
     }, 500);
     startHeartbeat();
@@ -1988,7 +2070,17 @@ if (typeof document !== 'undefined') {
   $('inSynthW').addEventListener('input', (e) => $('lblSynthW').textContent = `${e.target.value} W`);
   $('inSynthCad').addEventListener('input', (e) => $('lblSynthCad').textContent = `${e.target.value} rpm`);
   $('inSynthSpd').addEventListener('input', (e) => $('lblSynthSpd').textContent = `${(e.target.value / 100).toFixed(1)} km/h`);
-  $('inSynthHr').addEventListener('input', (e) => $('lblSynthHr').textContent = Number(e.target.value) > 0 ? `${e.target.value} bpm` : '关闭');
+  $('inSynthHr').addEventListener('input', updateHrUiState);
+  $('chkExposeHrs').addEventListener('change', updateHrUiState);
+  $('chkSimHrEnable').addEventListener('change', updateHrUiState);
+  $('inHrScanFilter').addEventListener('input', renderHrScanList);
+  $('chkScanHrsOnly').addEventListener('change', renderHrScanList);
+  $('btnScanHr').addEventListener('click', () => {
+    scannedDevices.length = 0;
+    renderScanList();
+    sendCmd([0x07], '正在扫描附近心率带 (5秒)...');
+  });
+  $('btnApplyHr').addEventListener('click', () => writeConfig());
   $('inSmoothS').addEventListener('input', (e) => $('lblSmoothS').textContent = Number(e.target.value) > 0 ? `${e.target.value} 秒平滑` : '0 秒 (关闭)');
   $('inScaleW').addEventListener('input', (e) => $('lblScaleW').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
   $('inOffW').addEventListener('input', (e) => $('lblOffW').textContent = `${Number(e.target.value) >= 0 ? '+' : ''}${e.target.value} W`);
@@ -2057,11 +2149,16 @@ if (typeof document !== 'undefined') {
       cfg.simMode = 2;
       $('inSynthW').value = btn.dataset.w;
       $('inSynthCad').value = btn.dataset.c;
-      $('inSynthHr').value = btn.dataset.h;
+      const hv = Number(btn.dataset.h);
+      if (hv >= 50) {
+        $('chkExposeHrs').checked = true;
+        $('chkSimHrEnable').checked = true;
+        $('inSynthHr').value = Math.min(220, hv);
+      }
+      updateHrUiState();
       syncChoices('simModeChoices', 2);
       $('lblSynthW').textContent = `${btn.dataset.w} W`;
       $('lblSynthCad').textContent = `${btn.dataset.c} rpm`;
-      $('lblSynthHr').textContent = Number(btn.dataset.h) > 0 ? `${btn.dataset.h} bpm` : '关闭';
       writeConfig();
     });
   });
