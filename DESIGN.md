@@ -1,4 +1,4 @@
-# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.4）
+# XX PRO BLE 中继桥 & Web Bluetooth 控制台设计文档（v3.5）
 
 本文档定义智骑 XX-Pro 骑行台控制器（ESP32-S3 / ESP32-C3，ESP-IDF 5.5 + NimBLE）升级版的整体架构、蓝牙 GATT 管理协议、控制权仲裁策略、双向数据模拟机制以及 GitHub Pages Web Bluetooth PWA 控制台设计。
 
@@ -51,10 +51,11 @@
 ## 2. 控制权仲裁与安全过滤策略
 
 ### 2.1 控制权模式（`ctrl_mode`）
-- `0 = EP1`（默认）：仅端点 1（`XXPRO-CTRL`）可申请并持有阻力控制权。
-- `1 = AUTO`：自动仲裁模式，预留给未来多可控端点（谁先申请归谁，断开自动释放）；当前对端点 1 放行，端点 0 始终只读。
+- `0 = EP1`（默认）：仅端点 1（`XXPRO-CTRL`，MyWhoosh）可申请并持有阻力控制权，端点 0（智骑）只读。
+- `1 = AUTO`：双端动态先到先得仲裁模式。EP0 与 EP1 均暴露 FTMS 控制能力；先请求控制权（`0x00`）者成为当前主控（`policy.owner`），另一端写入返回 FTMS `0x05 Control Not Permitted`，主控释放（`0x01`）或断开后自动归还控制权。
 - `2 = WEB`：网页手动接管模式。锁定真机控制权给控制台，暂时拒绝所有骑行 App 写入 `0x2AD9`（回复 FTMS `0x05 Control Not Permitted`），防止网页与 App 同时调阻冲突。
 - `3 = LOCKED`：全只读锁定模式，所有下游 App 均仅接收运动数据，不转发任何控制写入。
+- `4 = EP0`：仅端点 0（智骑 App）可控阻，端点 1（MyWhoosh）变为只读。
 
 ### 2.2 安全限幅与超限动作（`limit_action`）
 - **功率范围**：`power_max`（默认 `500 W`，可调范围 `50 ~ 2000 W`，同时受真机读取的 `0x2AD8` 上限约束）。
@@ -119,14 +120,14 @@
 | 21 | `u8` | `active_mode` | 最近生效模式：`0=无, 4=RES, 5=ERG, 17=SIM` |
 | 22..25 | `u16/i16` | `active_erg_w, active_grade100` | 最近目标功率(W) / 坡度(0.01%) |
 | 26 | `u8` | `active_res_level` | 最近阻力等级(0.1 单位) |
-| 27 | `u8` | `ctrl_owner` | 当前控制归属：`0=无, 1=EP1, 2=WEB` |
+| 27 | `u8` | `ctrl_owner` | 当前控制归属：`0=无, 1=EP1 (MyWhoosh), 2=WEB, 3=EP0 (智骑)` |
 | 28..39 | `u32 × 3` | `rx_frames, tx_ep0, tx_ep1` | 接收与双端转发帧计数 |
 | 40..49 | `u16 × 5` | `drops, ok, req, errors, merged` | 统计计数（与串口 `STAT` 对齐） |
 | 50..51 | `u8, u8` | `queue_len, disconnects` | 队列深度、真机断线次数 |
 | 52..59 | `u32 × 2` | `free_heap, min_heap` | 当前与历史最低空闲堆（字节） |
 | 60..63 | `u16 × 2` | `trainer_lo, trainer_hi` | 真机上报的功率范围下限/上限（W） |
 | 64..66 | `i8 × 3` | `trainer_rssi, ep0_rssi, ep1_rssi` | 上游真机、EP0、EP1 实时 RSSI（dBm，`-127` 表示无连接） |
-| 67 | `u8` | `fw_minor` | 固件次版本号（v3.4 为 `4`） |
+| 67 | `u8` | `fw_minor` | 固件次版本号（v3.5 为 `5`） |
 | 68..69 | `u16` | `last_ctrl_rtt_ms` | 最近一次真机控制指令往返延迟（ms） |
 | 70 | `u8` | `reset_reason` | 上次复位原因（`esp_reset_reason()`） |
 | 71 | `u8` | `btn_events` | 板载 BOOT 物理按键累计触发次数 |

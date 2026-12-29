@@ -124,7 +124,7 @@ assert.deepStrictEqual(wk[3], { watts: 2000, sec: 5 });
 const sess = app.createSessionTracker();
 sess.setActive(true);
 for (let s = 0; s <= 60; s++) {
-  sess.push({ outWatts: 200, outRpm2: 180, outSpeed100: 3600 }, 100000 + s * 1000);
+  sess.push({ outWatts: 200, outRpm2: 180, outSpeed100: 3600, outHr: 148 }, 100000 + s * 1000);
 }
 const snap = sess.snapshot();
 assert.strictEqual(snap.elapsedS, 60);
@@ -138,6 +138,31 @@ assert.strictEqual(snap.sampleRows, 60);
 const rideCsv = sess.toCsv().trim().split('\n');
 assert.strictEqual(rideCsv.length, 61);
 assert(rideCsv[0].includes('time_s,raw_w,out_w'));
+
+// 5a. Standard Garmin TCX export, FTP Power Zones & ZWO XML workout importer
+const tcx = sess.toTcx('XX PRO Test');
+assert(tcx.includes('<TrainingCenterDatabase') && tcx.includes('<Activity Sport="Biking">'));
+assert(tcx.includes('<Watts>200</Watts>') && tcx.includes('<Cadence>90</Cadence>') && tcx.includes('<Value>148</Value>'));
+assert.strictEqual(app.getPowerZone(100, 200).zone, 1);
+assert.strictEqual(app.getPowerZone(180, 200).zone, 3);
+assert.strictEqual(app.getPowerZone(200, 200).zone, 4);
+assert.strictEqual(app.getPowerZone(320, 200).zone, 7);
+
+const zwo = app.parseZwoXml(`
+  <workout_file>
+    <name>SweetSpot 2x</name>
+    <workout>
+      <Warmup Duration="30" PowerLow="0.5" PowerHigh="0.8"/>
+      <IntervalsT Repeat="2" OnDuration="60" OffDuration="30" OnPower="0.9" OffPower="0.5"/>
+      <SteadyState Duration="45" Power="0.75"/>
+      <Cooldown Duration="30" PowerLow="0.6" PowerHigh="0.4"/>
+    </workout>
+  </workout_file>`, 200);
+assert.strictEqual(zwo.name, 'SweetSpot 2x');
+assert.strictEqual(zwo.steps.length, 3 + 4 + 1 + 3);
+assert.deepStrictEqual(zwo.steps[0], { watts: 100, sec: 10 });
+assert.deepStrictEqual(zwo.steps[3], { watts: 180, sec: 60 });
+assert.deepStrictEqual(zwo.steps[7], { watts: 150, sec: 45 });
 
 // 5b. BLE scan line parser & Markdown acceptance report
 assert.deepStrictEqual(app.parseScanLine('SCAN -56 1 Think XX01-1004014'), { rssi: -56, hasFtms: true, name: 'Think XX01-1004014' });

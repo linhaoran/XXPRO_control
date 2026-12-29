@@ -36,16 +36,18 @@ def read_app_version(bin_path: Path) -> str:
     return data[off + 16 : off + 48].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
 
 
-def verify_images(chip: str) -> tuple[list[tuple[str, Path]], str]:
+def verify_images(chip: str, led38: bool = False) -> tuple[list[tuple[str, Path]], str]:
     fw_dir = ROOT / "firmware" / chip / "bridge"
+    app_name = "led38.bin" if (chip == "esp32s3" and led38) else "xxpro_native.bin"
     items = [
         ("0x0", fw_dir / "bootloader.bin"),
         ("0x8000", fw_dir / "partition-table.bin"),
-        ("0x10000", fw_dir / "xxpro_native.bin"),
+        ("0x10000", fw_dir / app_name),
     ]
     sums = load_checksums()
     app_ver = read_app_version(items[2][1]) if items[2][1].exists() else "unknown"
-    print(f"=== XX PRO v{app_ver} 固件校验 ({KNOWN_BOARDS[chip]['label']}) ===")
+    label = "ESP32-S3 (GPIO38 RGB)" if (chip == "esp32s3" and led38) else KNOWN_BOARDS[chip]["label"]
+    print(f"=== XX PRO v{app_ver} 固件校验 ({label}) ===")
     for addr, path in items:
         if not path.exists():
             sys.exit(f"[错误] 缺少固件文件: {path}")
@@ -54,7 +56,7 @@ def verify_images(chip: str) -> tuple[list[tuple[str, Path]], str]:
         expected = sums.get(rel_key)
         if expected and digest != expected:
             sys.exit(f"[错误] SHA-256 校验失败: {path.name}\n  实际: {digest}\n  预期: {expected}")
-        extra = f" | ver={app_ver}" if path.name == "xxpro_native.bin" else ""
+        extra = f" | ver={app_ver}" if addr == "0x10000" else ""
         print(f"  {addr:<7} {path.name:<20} {path.stat().st_size:>7} B | sha256={digest[:16]}...{extra} [OK]")
     return items, app_ver
 
@@ -122,10 +124,11 @@ def main() -> None:
     parser.add_argument("--baud", "-b", type=int, default=460800, help="烧录波特率（默认 460800）")
     parser.add_argument("--backup", action="store_true", help="烧录前先整片备份原 Flash 到 native/backups/")
     parser.add_argument("--no-monitor", action="store_true", help="烧录完成后不自动打开串口监视器")
+    parser.add_argument("--led38", action="store_true", help="ESP32-S3 DevKitC-1 v1.1 使用 GPIO38 RGB LED 固件")
     parser.add_argument("--check", action="store_true", help="仅校验镜像与 SHA-256，不连接硬件")
     args = parser.parse_args()
 
-    items, app_ver = verify_images(args.chip)
+    items, app_ver = verify_images(args.chip, led38=args.led38)
     if args.check:
         print("\n[完成] 镜像与校验和检查全部通过。")
         return

@@ -22,6 +22,7 @@ int8_t trainer_rssi(void);
 
 void bridge_online(void);
 void bridge_offline(void);
+void bridge_bike_data(const bike_sample_t *sample);
 void bridge_notify(bool status, const uint8_t *data, size_t len);
 void bridge_reply(const uint8_t *data, size_t len);
 void bridge_log(const char *fmt, ...);

@@ -209,12 +209,17 @@ vm.runInNewContext(jsSrc, sandbox);
   byId.get('btnHudMode').click();
   assert(!mockBody.classList.contains('hud-mode'));
 
-  // 5. Push live state notification with 250W and verify DOM updates
-  emitNotify('f0debc9a-7856-3412-7856-341278560001', makeStateBytes(250, -61, 195));
+  // 5. Push live state notification with 250W (owner=3 EP0) and verify DOM + Power Zone updates
+  const st250 = makeStateBytes(250, -61, 195);
+  st250[27] = 3; // OWNER_EP0
+  emitNotify('f0debc9a-7856-3412-7856-341278560001', st250);
   assert.strictEqual(byId.get('mOutWatts').textContent, 250);
   assert.strictEqual(byId.get('ssRtt').textContent, '195 ms');
+  assert.strictEqual(byId.get('stOwner').textContent, 'EP0 (智骑)');
+  assert(byId.get('mPowerZone').textContent.includes('Z5'));
+  assert(byId.get('wkChart').childElementCount >= 5);
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, CMD 0x06/0x07/0x11/0x1F, SCAN list, HUD)');
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, CMD 0x06/0x07/0x11/0x1F, SCAN list, HUD, Zones, EP0 owner)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

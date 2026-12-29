@@ -49,7 +49,7 @@ void config_defaults(xxpro_config_t *c) {
 }
 
 void config_sanitize(xxpro_config_t *c) {
-    if (c->ctrl_mode > CTRL_MODE_LOCKED) c->ctrl_mode = CTRL_MODE_EP1;
+    if (c->ctrl_mode > CTRL_MODE_EP0) c->ctrl_mode = CTRL_MODE_EP1;
     if (c->limit_action > LIMIT_CLAMP) c->limit_action = LIMIT_REJECT;
     c->sys_flags &= (SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_PERSIST_SIM);
     c->power_max = (uint16_t)clamp_int(c->power_max, 50, 2000);
@@ -176,6 +176,87 @@ bool adv_extract_info(const uint8_t *a, size_t n, char *name_out, size_t name_ca
     return got_name;
 }
 
+bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep) {
+    if (!cfg) return false;
+    if (ep == VIEW) return cfg->ctrl_mode == CTRL_MODE_EP0 || cfg->ctrl_mode == CTRL_MODE_AUTO;
+    if (ep == CONTROL) return cfg->ctrl_mode == CTRL_MODE_EP1 || cfg->ctrl_mode == CTRL_MODE_AUTO;
+    return false;
+}
+
+uint8_t endpoint_to_owner(enum endpoint ep) {
+    if (ep == CONTROL) return OWNER_EP1;
+    if (ep == ADMIN) return OWNER_WEB;
+    if (ep == VIEW) return OWNER_EP0;
+    return OWNER_NONE;
+}
+
+bool parse_ftms_bike_data(const uint8_t *raw, size_t n, bike_sample_t *out) {
+    if (!raw || !out || n < 2) return false;
+    uint16_t flags = le16u(raw);
+    if ((flags & 0x0001u) && !(flags & 0x0044u)) return false;
+    size_t pos = 2;
+    bike_sample_t s = {0};
+
+    if (!(flags & 0x0001u)) { // Instantaneous Speed present (bit 0 == 0)
+        if (pos + 2 > n) return false;
+        s.speed100 = le16u(raw + pos);
+        pos += 2;
+    }
+    if (flags & 0x0002u) { // Average Speed
+        if (pos + 2 > n) return false;
+        pos += 2;
+    }
+    if (flags & 0x0004u) { // Instantaneous Cadence (0.5 rpm)
+        if (pos + 2 > n) return false;
+        s.rpm2 = le16u(raw + pos);
+        pos += 2;
+    }
+    if (flags & 0x0008u) { // Average Cadence
+        if (pos + 2 > n) return false;
+        pos += 2;
+    }
+    if (flags & 0x0010u) { // Total Distance (uint24)
+        if (pos + 3 > n) return false;
+        pos += 3;
+    }
+    if (flags & 0x0020u) { // Resistance Level (sint16)
+        if (pos + 2 > n) return false;
+        pos += 2;
+    }
+    if (flags & 0x0040u) { // Instantaneous Power (sint16)
+        if (pos + 2 > n) return false;
+        s.watts = le16s(raw + pos);
+        pos += 2;
+    }
+    if (flags & 0x0080u) { // Average Power
+        if (pos + 2 > n) return false;
+        pos += 2;
+    }
+    if (flags & 0x0100u) { // Expended Energy (Total 2B + Per Hr 2B + Per Min 1B)
+        if (pos + 5 > n) return false;
+        pos += 5;
+    }
+    if (flags & 0x0200u) { // Heart Rate (uint8)
+        if (pos + 1 > n) return false;
+        s.hr_bpm = raw[pos];
+        pos += 1;
+    }
+    if (flags & 0x0400u) { // Metabolic Equivalent
+        if (pos + 1 > n) return false;
+        pos += 1;
+    }
+    if (flags & 0x0800u) { // Elapsed Time
+        if (pos + 2 > n) return false;
+        pos += 2;
+    }
+    if (flags & 0x1000u) { // Remaining Time
+        if (pos + 2 > n) return false;
+        pos += 2;
+    }
+    *out = s;
+    return true;
+}
+
 uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum endpoint ep,
                             const uint8_t *in, size_t n, uint8_t out[7], bool *clamped) {
     if (clamped) *clamped = false;
@@ -183,9 +264,12 @@ uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum e
     if (!n || n > 7) return 3;
     memcpy(out, in, n);
 
-    if (ep == VIEW || ep == UNKNOWN) return 5;
-    if (ep == CONTROL) {
-        if (cfg->ctrl_mode == CTRL_MODE_LOCKED || cfg->ctrl_mode == CTRL_MODE_WEB) return 5;
+    if (ep == UNKNOWN) return 5;
+    if (ep == VIEW || ep == CONTROL) {
+        if (!endpoint_can_control(cfg, ep)) return 5;
+        if (cfg->ctrl_mode == CTRL_MODE_AUTO && p->owner != OWNER_NONE && p->owner != endpoint_to_owner(ep)) {
+            return 5;
+        }
     } else if (ep == ADMIN) {
         if (cfg->ctrl_mode != CTRL_MODE_WEB && out[0] != 0x00 && out[0] != 0x01 && out[0] != 0x08) return 5;
     }
@@ -204,7 +288,7 @@ uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum e
             if (!(p->capabilities & 0x0008u)) return 2;
             if (n != 3) return 3;
             int w = le16s(out + 1);
-            if (ep == CONTROL && cfg->sim.mode == SIM_SCALE &&
+            if ((ep == CONTROL || ep == VIEW) && cfg->sim.mode == SIM_SCALE &&
                 (cfg->sim.flags & SIM_FLAG_ERG_REV_SCALE) && cfg->sim.power_scale_pct >= 25) {
                 int adj = ((w - cfg->sim.power_offset_w) * 100 + (int)cfg->sim.power_scale_pct / 2) /
                           (int)cfg->sim.power_scale_pct;

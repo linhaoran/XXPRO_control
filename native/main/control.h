@@ -10,12 +10,13 @@
 #define ADMIN_PROTO_VER 1
 #define ADMIN_STATE_LEN 72
 #define ADMIN_CONFIG_LEN 76
-#define ADMIN_FW_MINOR 4
+#define ADMIN_FW_MINOR 5
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 
 enum endpoint { VIEW = 0, CONTROL = 1, ADMIN = 2, UNKNOWN = 3 };
-enum ctrl_mode { CTRL_MODE_EP1 = 0, CTRL_MODE_AUTO = 1, CTRL_MODE_WEB = 2, CTRL_MODE_LOCKED = 3 };
+enum ctrl_mode { CTRL_MODE_EP1 = 0, CTRL_MODE_AUTO = 1, CTRL_MODE_WEB = 2, CTRL_MODE_LOCKED = 3, CTRL_MODE_EP0 = 4 };
+enum ctrl_owner { OWNER_NONE = 0, OWNER_EP1 = 1, OWNER_WEB = 2, OWNER_EP0 = 3 };
 enum limit_action { LIMIT_REJECT = 0, LIMIT_CLAMP = 1 };
 enum sim_mode { SIM_PASSTHROUGH = 0, SIM_SCALE = 1, SIM_SYNTHETIC = 2 };
 
@@ -31,6 +32,7 @@ enum sim_mode { SIM_PASSTHROUGH = 0, SIM_SCALE = 1, SIM_SYNTHETIC = 2 };
 typedef struct {
     uint16_t capabilities, lo, hi, step;
     bool granted;
+    uint8_t owner;
 } policy_t;
 
 typedef struct {
@@ -101,6 +103,9 @@ bool trainer_name_match(const uint8_t *raw, size_t n, const char *expected);
 bool trainer_name(const uint8_t *raw, size_t n);
 bool adv_extract_info(const uint8_t *raw, size_t n, char *name_out, size_t name_cap, bool *has_ftms);
 
+bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep);
+uint8_t endpoint_to_owner(enum endpoint ep);
+bool parse_ftms_bike_data(const uint8_t *raw, size_t n, bike_sample_t *out);
 uint8_t validate(const policy_t *p, enum endpoint ep, const uint8_t *cmd, size_t n);
 uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum endpoint ep,
                             const uint8_t *in, size_t n, uint8_t out[7], bool *clamped);

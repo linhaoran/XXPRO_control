@@ -2,3 +2,6 @@ idf_component_register(SRCS "main.c" "control.c" "trainer.c" INCLUDE_DIRS "." RE
 if(XXPRO_RADIO_ONLY)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_XXPRO_RADIO_TEST=1)
 endif()
+if(DEFINED XXPRO_LIGHT_PIN)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LIGHT_PIN=${XXPRO_LIGHT_PIN})
+endif()

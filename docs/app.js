@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.4)
+/* XX PRO Web Bluetooth PWA Console (v3.5)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -25,7 +25,7 @@ const SIM_FLAG_OFFLINE_ALLOW  = 0x08;
 
 const CHIP_NAMES = { 0: 'ESP32', 1: 'ESP32-S3', 2: 'ESP32-C3' };
 const MODE_NAMES = { 0: '空闲', 4: '基础阻力', 5: 'ERG 定功率', 17: 'SIM 坡度' };
-const OWNER_NAMES = { 0: '无', 1: 'EP1 (MyWhoosh)', 2: '网页手动接管' };
+const OWNER_NAMES = { 0: '无', 1: 'EP1 (MyWhoosh)', 2: '网页手动接管', 3: 'EP0 (智骑)' };
 const RESET_REASONS = {
   0: '未知', 1: '上电复位', 2: '外部引脚', 3: '软件重启',
   4: '异常 Panic', 5: '中断 WDT', 6: '任务 WDT', 7: '其他 WDT',
@@ -223,6 +223,71 @@ function parseWorkoutPlan(text) {
   return steps;
 }
 
+function getPowerZone(watts, ftp) {
+  const f = Math.max(60, Number(ftp) || 220);
+  const w = Math.max(0, Number(watts) || 0);
+  const pct = Math.round((w * 100) / f);
+  if (pct < 55) return { zone: 1, name: 'Z1 恢复', pct, color: '#8ea5be' };
+  if (pct <= 75) return { zone: 2, name: 'Z2 有氧', pct, color: '#38a8ff' };
+  if (pct <= 90) return { zone: 3, name: 'Z3 节奏', pct, color: '#38f2b7' };
+  if (pct <= 105) return { zone: 4, name: 'Z4 阈值', pct, color: '#ffd166' };
+  if (pct <= 120) return { zone: 5, name: 'Z5 VO2', pct, color: '#ff9642' };
+  if (pct <= 150) return { zone: 6, name: 'Z6 无氧', pct, color: '#ff5b6e' };
+  return { zone: 7, name: 'Z7 冲刺', pct, color: '#b884ff' };
+}
+
+function parseZwoXml(xmlText, ftp) {
+  const f = Math.max(60, Number(ftp) || 220);
+  const src = String(xmlText || '');
+  const nameM = /<name>([^<]+)<\/name>/i.exec(src);
+  const steps = [];
+  const getAttr = (attrs, key) => {
+    const m = new RegExp(`\\b${key}\\s*=\\s*"([^"]+)"`, 'i').exec(attrs);
+    return m ? parseFloat(m[1]) : NaN;
+  };
+  const addStep = (powerRel, sec) => {
+    const d = Math.max(5, Math.min(3600, Math.round(sec || 0)));
+    const w = Math.max(0, Math.min(2000, Math.round((Number.isFinite(powerRel) ? powerRel : 0.5) * f)));
+    if (d >= 5) steps.push({ watts: w, sec: d });
+  };
+  const tagRe = /<(Warmup|SteadyState|IntervalsT|Cooldown|FreeRide)\b([^>]*?)\/?\s*>/gi;
+  let m;
+  while ((m = tagRe.exec(src)) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = m[2];
+    if (tag === 'steadystate') {
+      addStep(getAttr(attrs, 'Power'), getAttr(attrs, 'Duration'));
+    } else if (tag === 'warmup' || tag === 'cooldown') {
+      const dur = getAttr(attrs, 'Duration');
+      const lo = getAttr(attrs, 'PowerLow');
+      const hi = getAttr(attrs, 'PowerHigh');
+      if (Number.isFinite(dur) && dur >= 15 && Number.isFinite(lo) && Number.isFinite(hi) && Math.abs(hi - lo) >= 0.05) {
+        const chunks = 3;
+        const chunkDur = Math.round(dur / chunks);
+        for (let i = 0; i < chunks; i++) {
+          const p = lo + ((hi - lo) * i) / (chunks - 1);
+          addStep(p, chunkDur);
+        }
+      } else {
+        addStep(Number.isFinite(lo) ? lo : hi, dur);
+      }
+    } else if (tag === 'intervalst') {
+      const rep = Math.max(1, Math.min(50, Math.round(getAttr(attrs, 'Repeat') || 1)));
+      const onDur = getAttr(attrs, 'OnDuration');
+      const offDur = getAttr(attrs, 'OffDuration');
+      const onP = getAttr(attrs, 'OnPower');
+      const offP = getAttr(attrs, 'OffPower');
+      for (let i = 0; i < rep; i++) {
+        if (Number.isFinite(onDur)) addStep(onP, onDur);
+        if (Number.isFinite(offDur)) addStep(offP, offDur);
+      }
+    } else if (tag === 'freeride') {
+      addStep(0.55, getAttr(attrs, 'Duration'));
+    }
+  }
+  return { name: nameM ? nameM[1].trim() : 'ZWO 课表', steps };
+}
+
 function parseScanLine(text) {
   const m = /^SCAN\s+(-?\d+)\s+([01])\s+(.+)$/.exec(String(text || '').trim());
   if (!m) return null;
@@ -258,20 +323,24 @@ function createSessionTracker() {
   let samples = 0;
   let sumW = 0, maxW = 0, workJ = 0;
   let sumCad = 0, cadSamples = 0, maxCad = 0;
+  let maxSpdMs = 0, sumHr = 0, hrSamples = 0, maxHr = 0;
   let distKm = 0;
   let lastTickMs = 0;
   const win30 = [];
   let winAccS = 0;
   let npSum4 = 0, npCount = 0;
   const rows = [];
+  const tcxPts = [];
 
   function reset() {
     elapsedS = 0; samples = 0;
     sumW = 0; maxW = 0; workJ = 0;
     sumCad = 0; cadSamples = 0; maxCad = 0;
+    maxSpdMs = 0; sumHr = 0; hrSamples = 0; maxHr = 0;
     distKm = 0; lastTickMs = 0;
     win30.length = 0; winAccS = 0; npSum4 = 0; npCount = 0;
     rows.length = 0;
+    tcxPts.length = 0;
   }
 
   function push(st, nowMs) {
@@ -284,12 +353,20 @@ function createSessionTracker() {
     const w = Math.max(0, st.outWatts || 0);
     const cad = (st.outRpm2 || 0) / 2;
     const spdKmh = (st.outSpeed100 || 0) / 100;
+    const spdMs = spdKmh / 3.6;
+    const hr = st.outHr || 0;
 
     elapsedS += dtS;
     samples++;
     sumW += w * dtS;
     if (w > maxW) maxW = w;
     workJ += w * dtS;
+    if (spdMs > maxSpdMs) maxSpdMs = spdMs;
+    if (hr > 0) {
+      sumHr += hr * dtS;
+      hrSamples += dtS;
+      if (hr > maxHr) maxHr = hr;
+    }
     if (cad > 0) {
       sumCad += cad * dtS;
       cadSamples += dtS;
@@ -317,12 +394,20 @@ function createSessionTracker() {
           cad.toFixed(1),
           ((st.rawSpeed100 || 0) / 100).toFixed(2),
           spdKmh.toFixed(2),
-          st.outHr || 0,
+          hr,
           st.activeMode || 0,
           st.activeErgW || 0,
           ((st.activeGrade100 || 0) / 100).toFixed(2),
           st.trainerRssi !== undefined ? st.trainerRssi : -127
         ].join(','));
+        tcxPts.push({
+          tsIso: new Date(nowMs).toISOString(),
+          distM: distKm * 1000,
+          watts: Math.round(w),
+          cad: Math.round(cad),
+          speedMs: spdMs,
+          hr
+        });
       }
     }
   }
@@ -346,10 +431,44 @@ function createSessionTracker() {
     return '\ufefftime_s,raw_w,out_w,raw_cad,out_cad,raw_spd,out_spd,hr_bpm,mode,target_w,grade_pct,rssi\n' + rows.join('\n');
   }
 
+  function toTcx(notes) {
+    const startIso = tcxPts.length ? tcxPts[0].tsIso : new Date().toISOString();
+    const kcal = Math.round(workJ / 1000); // ~1 kJ mechanical ≈ 1 kcal metabolic
+    const avgHr = hrSamples > 0 ? Math.round(sumHr / hrSamples) : 0;
+    const safeNotes = String(notes || 'XX PRO Indoor Ride').replace(/[<>&]/g, '');
+    const ptsXml = tcxPts.map((p) => {
+      const hrXml = p.hr > 0 ? `<HeartRateBpm><Value>${p.hr}</Value></HeartRateBpm>` : '';
+      return `          <Trackpoint><Time>${p.tsIso}</Time><DistanceMeters>${p.distM.toFixed(1)}</DistanceMeters>${hrXml}<Cadence>${p.cad}</Cadence><Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Speed>${p.speedMs.toFixed(2)}</Speed><Watts>${p.watts}</Watts></TPX></Extensions></Trackpoint>`;
+    }).join('\n');
+    const hrLap = avgHr > 0
+      ? `        <AverageHeartRateBpm><Value>${avgHr}</Value></AverageHeartRateBpm>\n        <MaximumHeartRateBpm><Value>${Math.round(maxHr)}</Value></MaximumHeartRateBpm>\n`
+      : '';
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Activities>
+    <Activity Sport="Biking">
+      <Id>${startIso}</Id>
+      <Notes>${safeNotes}</Notes>
+      <Lap StartTime="${startIso}">
+        <TotalTimeSeconds>${elapsedS.toFixed(1)}</TotalTimeSeconds>
+        <DistanceMeters>${(distKm * 1000).toFixed(1)}</DistanceMeters>
+        <MaximumSpeed>${maxSpdMs.toFixed(2)}</MaximumSpeed>
+        <Calories>${kcal}</Calories>
+${hrLap}        <Intensity>Active</Intensity>
+        <TriggerMethod>Manual</TriggerMethod>
+        <Track>
+${ptsXml}
+        </Track>
+      </Lap>
+    </Activity>
+  </Activities>
+</TrainingCenterDatabase>`;
+  }
+
   return {
     setActive(v) { active = !!v; if (!active) lastTickMs = 0; },
     isActive() { return active; },
-    reset, push, snapshot, toCsv
+    reset, push, snapshot, toCsv, toTcx
   };
 }
 
@@ -358,7 +477,8 @@ if (typeof module !== 'undefined' && module.exports) {
     STATE_MIN_LEN, STATE_LEN, CFG_LEN,
     decodeState, decodeConfig, encodeConfig, defaultConfig,
     createSerialQueue, formatRssiText, formatCsvRow,
-    parseWorkoutPlan, parseScanLine, buildAcceptanceMarkdown, createSessionTracker
+    parseWorkoutPlan, getPowerZone, parseZwoXml,
+    parseScanLine, buildAcceptanceMarkdown, createSessionTracker
   };
 }
 
@@ -385,6 +505,28 @@ if (typeof document !== 'undefined') {
   const MAX_LOGS = 2000;
   const scannedDevices = [];
   let audioCtx = null;
+  let ftpWatts = Math.max(60, Math.min(600, Number(localStorage.getItem('xxpro_ftp_v1') || 220) || 220));
+  if ($('inFtpW')) $('inFtpW').value = String(ftpWatts);
+
+  function renderWorkoutBars(activeIdx) {
+    const box = $('wkChart');
+    if (!box) return;
+    const steps = parseWorkoutPlan($('inWorkoutPlan').value);
+    box.innerHTML = '';
+    if (!steps.length) return;
+    const maxW = Math.max(ftpWatts * 1.3, ...steps.map((s) => s.watts), 100);
+    const totalSec = steps.reduce((a, s) => a + s.sec, 0) || 1;
+    steps.forEach((s, i) => {
+      const bar = document.createElement('div');
+      const z = getPowerZone(s.watts, ftpWatts);
+      bar.className = 'wk-bar' + (i === activeIdx ? ' active' : '');
+      bar.style.flex = `${Math.max(1, s.sec)} 1 0`;
+      bar.style.height = `${Math.max(14, Math.round((s.watts / maxW) * 100))}%`;
+      bar.style.background = z.color;
+      bar.title = `第 ${i + 1} 段: ${s.watts}W (${z.name}) × ${s.sec}s (${Math.round((s.sec * 100) / totalSec)}%)`;
+      box.appendChild(bar);
+    });
+  }
 
   const QA_ITEMS = [
     { id: 'QA-01', title: '控制台连接 XXPRO-CFG 与历史日志回放' },
@@ -761,6 +903,13 @@ if (typeof document !== 'undefined') {
 
     $('mOutWatts').textContent = st.outWatts;
     $('mRawWatts').textContent = st.rawWatts;
+    const pz = getPowerZone(st.outWatts, ftpWatts);
+    const pzEl = $('mPowerZone');
+    if (pzEl) {
+      pzEl.textContent = `${pz.name} · ${pz.pct}%`;
+      pzEl.style.color = pz.color;
+      pzEl.style.background = `${pz.color}26`;
+    }
     $('mOutCad').textContent = (st.outRpm2 / 2).toFixed(1);
     $('mRawCad').textContent = (st.rawRpm2 / 2).toFixed(1);
     $('mOutSpd').textContent = (st.outSpeed100 / 100).toFixed(1);
@@ -999,7 +1148,7 @@ if (typeof document !== 'undefined') {
         renderConfigToUI();
         appendLog(`MANUAL SIM grade=${(g / 100).toFixed(2)}%`);
       } else if (cmd === 0x06) {
-        appendLog('HIST [0s] BOOT v3.4.0 rst=1');
+        appendLog('HIST [0s] BOOT v3.5.0 rst=1');
         appendLog('HIST [12s] LIVE FTMS caps=2008 lo=0 hi=1500');
       } else if (cmd === 0x07) {
         scannedDevices.length = 0;
@@ -1057,6 +1206,7 @@ if (typeof document !== 'undefined') {
     $('btnWkStop').disabled = true;
     $('wkStatus').className = 'ramp-status';
     $('wkProgress').style.width = '0%';
+    renderWorkoutBars(-1);
     if (sendUnload) sendCmd([0x1F], '已停止间歇训练并卸阻');
   }
 
@@ -1081,6 +1231,7 @@ if (typeof document !== 'undefined') {
       $('wkStatus').textContent = `间歇训练运行中：第 ${stepIdx + 1}/${steps.length} 段 · 目标 ${cur.watts} W · 本段剩余 ${stepLeft}s · 总进度 ${Math.round((elapsed * 100) / totalSec)}%`;
       $('wkStatus').className = 'ramp-status show';
       $('wkProgress').style.width = `${Math.min(100, (elapsed * 100) / totalSec)}%`;
+      renderWorkoutBars(stepIdx);
     };
 
     $('btnWkStart').disabled = true;
@@ -1231,7 +1382,7 @@ if (typeof document !== 'undefined') {
         queueLen: 0, disconnects: 0, freeHeap: 164800, minHeap: 149200,
         trainerLo: 0, trainerHi: 1500,
         trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
-        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 4,
+        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 5,
         lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents
       });
     }, 500);
@@ -1346,6 +1497,15 @@ if (typeof document !== 'undefined') {
 
   $('btnClearChart').addEventListener('click', () => { chartPts.length = 0; drawChart(); });
 
+  $('inFtpW').addEventListener('change', (e) => {
+    ftpWatts = Math.max(60, Math.min(600, Math.round(Number(e.target.value) || 220)));
+    e.target.value = String(ftpWatts);
+    try { localStorage.setItem('xxpro_ftp_v1', String(ftpWatts)); } catch {}
+    renderWorkoutBars(-1);
+    if (lastState) renderState(lastState);
+    toast(`FTP 已更新为 ${ftpWatts} W`);
+  });
+
   $('btnHudMode').addEventListener('click', () => {
     const on = document.body.classList.toggle('hud-mode');
     $('btnHudMode').textContent = on ? '退出全屏' : '全屏仪表';
@@ -1358,6 +1518,12 @@ if (typeof document !== 'undefined') {
     $('btnSessToggle').textContent = next ? '暂停记录' : '开始记录';
     $('btnSessToggle').className = next ? 'btn warn sm' : 'btn primary sm';
     toast(next ? '已开始骑行会话统计' : '已暂停会话统计');
+  });
+  $('btnSessTcx').addEventListener('click', () => {
+    const snap = session.snapshot();
+    if (!snap.sampleRows) { toast('暂无骑行采样，请先点「开始记录」'); return; }
+    downloadFile(`xxpro-ride-${Date.now()}.tcx`, session.toTcx(`XX PRO (${cfg.trainerName})`), 'application/vnd.garmin.tcx+xml;charset=utf-8');
+    toast(`已导出 ${snap.sampleRows} 秒 .tcx（可上传 Strava/Garmin）`);
   });
   $('btnSessCsv').addEventListener('click', () => {
     const snap = session.snapshot();
@@ -1517,9 +1683,28 @@ if (typeof document !== 'undefined') {
     $('btnRampTest').textContent = '停止阶梯测试';
   });
 
-  // ERG Interval Workout controls
+  // ERG Interval Workout controls & ZWO import
   document.querySelectorAll('.wk-preset').forEach((btn) => {
-    btn.addEventListener('click', () => { $('inWorkoutPlan').value = btn.dataset.plan; });
+    btn.addEventListener('click', () => {
+      $('inWorkoutPlan').value = btn.dataset.plan;
+      renderWorkoutBars(-1);
+    });
+  });
+  $('inWorkoutPlan').addEventListener('input', () => renderWorkoutBars(-1));
+  $('btnImportZwo').addEventListener('click', () => $('inZwoFile').click());
+  $('inZwoFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const parsed = parseZwoXml(await file.text(), ftpWatts);
+      if (!parsed.steps.length) throw new Error('未识别到有效训练段落');
+      $('inWorkoutPlan').value = parsed.steps.map((s) => `${s.watts} ${s.sec}`).join(', ');
+      renderWorkoutBars(-1);
+      toast(`已导入「${parsed.name}」(${parsed.steps.length} 段，基于 FTP ${ftpWatts}W)`);
+    } catch (err) {
+      toast('导入 .zwo 失败: ' + err.message);
+    }
   });
   $('btnWkStart').addEventListener('click', startWorkout);
   $('btnWkStop').addEventListener('click', () => stopWorkout(true));
@@ -1633,6 +1818,7 @@ if (typeof document !== 'undefined') {
   renderConfigToUI();
   renderProfiles();
   renderQaList();
+  renderWorkoutBars(-1);
   renderSessionUI(null);
   drawChart();
 

@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.4</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.5</small>
       </div>
     </div>
     <div class="top-actions">
@@ -44,13 +44,14 @@
         <h2>
           实时遥测（转发输出 vs 真机原始）
           <div class="btn-row">
+            <label class="ftp-inline">FTP <input id="inFtpW" type="number" min="60" max="600" step="5" value="220"> W</label>
             <button id="btnHudMode" class="btn sm">全屏仪表</button>
             <span id="liveModeBadge" class="badge">等待连接</span>
           </div>
         </h2>
         <div class="metrics-grid">
           <div class="metric">
-            <div class="label">功率 Power (W)</div>
+            <div class="label">功率 Power (W) <span id="mPowerZone" class="zone-pill">—</span></div>
             <div class="val" id="mOutWatts">—</div>
             <div class="sub">真机原始: <span id="mRawWatts">—</span> W</div>
           </div>
@@ -122,7 +123,8 @@
           骑行会话统计与数据核对
           <div class="btn-row">
             <button id="btnSessToggle" class="btn primary sm">开始记录</button>
-            <button id="btnSessCsv" class="btn blue sm">导出骑行 CSV</button>
+            <button id="btnSessTcx" class="btn blue sm">导出 .tcx</button>
+            <button id="btnSessCsv" class="btn sm">导出 CSV</button>
             <button id="btnSessReset" class="btn sm">重置</button>
           </div>
         </h2>
@@ -157,15 +159,19 @@
     <section id="tab-policy" class="tab-panel">
       <div class="card">
         <h2>阻力控制权仲裁</h2>
-        <p class="hint">EP0（智骑端）在任何模式下都保持只读；此处决定哪一路可以控制真实骑行台阻力。</p>
+        <p class="hint">可灵活指定由 EP1（MyWhoosh）、EP0（智骑）、双端自动先到先得（AUTO）、网页手动接管或全只读锁定控制骑行台阻力；切换后可点「断开下游 App 刷新权限」。</p>
         <div class="choice-grid" id="ctrlModeChoices">
           <button type="button" class="choice" data-val="0">
             <strong>EP1 控阻（默认）</strong>
-            <small>允许 MyWhoosh / XXPRO-CTRL 控阻</small>
+            <small>仅 MyWhoosh / XXPRO-CTRL 控阻，智骑只读</small>
+          </button>
+          <button type="button" class="choice" data-val="4">
+            <strong>EP0 智骑控阻</strong>
+            <small>仅智骑 App 控阻，MyWhoosh 变为只读</small>
           </button>
           <button type="button" class="choice" data-val="1">
             <strong>自动仲裁（Auto）</strong>
-            <small>可控端先请求控制权者优先，断开释放</small>
+            <small>EP0 与 EP1 先请求控制权者优先，断开释放</small>
           </button>
           <button type="button" class="choice" data-val="2">
             <strong>网页手动接管</strong>
@@ -424,7 +430,10 @@
           <button type="button" class="btn sm wk-preset" data-plan="100 20, 150 20, 200 20, 150 20, 100 20">热身阶梯 (100s)</button>
           <button type="button" class="btn sm wk-preset" data-plan="120 30, 200 60, 120 30, 200 60, 100 30">甜区间歇 (3.5m)</button>
           <button type="button" class="btn sm wk-preset" data-plan="110 20, 260 15, 110 25, 280 15, 100 20">短冲测试 (95s)</button>
+          <button type="button" id="btnImportZwo" class="btn sm blue">导入 .zwo 课表</button>
+          <input id="inZwoFile" type="file" accept=".zwo,.xml" style="display:none">
         </div>
+        <div id="wkChart" class="wk-bars"></div>
         <div class="field">
           <input id="inWorkoutPlan" type="text" value="100 20, 150 20, 200 20, 150 20, 100 20">
         </div>

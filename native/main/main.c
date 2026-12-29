@@ -73,6 +73,7 @@ static struct command {
 } active, queue[10];
 static unsigned queued;
 static int64_t sent, indicating;
+static enum endpoint indicating_ep = UNKNOWN;
 
 static struct {
     unsigned frames, tx[2], drops, requests, ok, errors, merged, disconnects;
@@ -231,7 +232,7 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     put16(out + 22, (uint16_t)stats.target);
     put16(out + 24, (uint16_t)(int16_t)stats.grade);
     out[26] = (uint8_t)stats.res_level;
-    out[27] = web_manual_active ? 2 : (policy.granted ? 1 : 0);
+    out[27] = web_manual_active ? OWNER_WEB : (policy.granted ? policy.owner : OWNER_NONE);
     put32(out + 28, stats.frames);
     put32(out + 32, stats.tx[0]);
     put32(out + 36, stats.tx[1]);
@@ -266,7 +267,9 @@ static void clear_control(void) {
     queued = 0;
     active.n = 0;
     indicating = 0;
+    indicating_ep = UNKNOWN;
     policy.granted = false;
+    policy.owner = OWNER_NONE;
 }
 
 static bool enqueue_cmd(uint8_t src, const uint8_t *raw, uint8_t len) {
@@ -452,24 +455,25 @@ static int ftms_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ct
         uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
         uint16_t caps = trainer_is_live() ? policy.capabilities : 0x2008u;
         if (cfg.ctrl_mode == CTRL_MODE_LOCKED) caps = 0;
-        uint32_t features[2] = { 0x4002u, id == CONTROL ? caps : 0u };
+        bool can_ctrl = endpoint_can_control(&cfg, id);
+        uint32_t features[2] = { 0x4002u, can_ctrl ? caps : 0u };
         uint16_t lo = trainer_is_live() ? policy.lo : 0u;
         uint16_t hi = (trainer_is_live() && policy.hi < cfg.power_max) ? policy.hi : cfg.power_max;
         uint16_t step = (trainer_is_live() && policy.step) ? policy.step : 1u;
         uint16_t limits[3] = { lo, hi, step };
         if (uuid == 0x2acc) return os_mbuf_append(ctx->om, features, sizeof(features)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
-        if (uuid == 0x2ad8 && id == CONTROL) return os_mbuf_append(ctx->om, limits, sizeof(limits)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+        if (uuid == 0x2ad8 && can_ctrl) return os_mbuf_append(ctx->om, limits, sizeof(limits)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     }
 #ifdef CONFIG_XXPRO_RADIO_TEST
     return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
 #endif
-    if (id != CONTROL || handle != ctrl_h || !ep[CONTROL].indicate) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    if (!endpoint_can_control(&cfg, id) || handle != ctrl_h || !ep[id].indicate) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     unsigned len = OS_MBUF_PKTLEN(ctx->om);
     if (!len || len > 7) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     uint8_t raw[7];
     if (os_mbuf_copydata(ctx->om, 0, len, raw)) return BLE_ATT_ERR_UNLIKELY;
-    if (!enqueue_cmd(CONTROL, raw, (uint8_t)len)) return BLE_ATT_ERR_INSUFFICIENT_RES;
+    if (!enqueue_cmd((uint8_t)id, raw, (uint8_t)len)) return BLE_ATT_ERR_INSUFFICIENT_RES;
     return 0;
 }
 
@@ -635,9 +639,10 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             bool mode_chg = (cfg.ctrl_mode != next.ctrl_mode);
 
             cfg = next;
+            if (cfg.sim.power_smooth_s == 0) power_smooth_reset(&pwr_smooth);
             if (leaving_web) safety_unload_web_manual("released to app", false);
             else if (cfg.ctrl_mode == CTRL_MODE_WEB) web_manual_active = true;
-            else if (mode_chg && cfg.ctrl_mode == CTRL_MODE_LOCKED) clear_control();
+            else if (mode_chg) clear_control();
 
             if (name0_chg) {
                 configure(0);
@@ -755,10 +760,14 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         ep[id].notify = ep[id].status = ep[id].indicate = ep[id].hr_notify = ep[id].cps_notify = false;
         ep[id].admin_state = ep[id].admin_cmd = ep[id].admin_log = false;
         bridge_log("DISC ep=%d r=%d", id, e->disconnect.reason);
-        if (id == CONTROL) {
-            bool owned = !web_manual_active && (policy.granted || (active.n && active.src == CONTROL));
-            if (!web_manual_active) clear_control();
-            if (owned && trainer_is_live()) trainer_close();
+        if (id == VIEW || id == CONTROL) {
+            uint8_t disc_owner = endpoint_to_owner(id);
+            bool owned = !web_manual_active &&
+                ((policy.granted && policy.owner == disc_owner) || (active.n && active.src == (uint8_t)id));
+            if (owned) {
+                clear_control();
+                if (trainer_is_live()) trainer_close();
+            }
         } else if (id == ADMIN) {
             replay_rem = 0;
             safety_unload_web_manual("admin disconnected -> unload", false);
@@ -786,12 +795,13 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
     }
     case BLE_GAP_EVENT_NOTIFY_TX:
         if (e->notify_tx.indication && e->notify_tx.attr_handle == ctrl_h &&
-            role(e->notify_tx.conn_handle) == CONTROL && e->notify_tx.status) {
+            role(e->notify_tx.conn_handle) == indicating_ep && e->notify_tx.status) {
             if (e->notify_tx.status != BLE_HS_EDONE) {
                 stats.errors++;
                 bridge_log("WARN indication=%d", e->notify_tx.status);
             }
             indicating = 0;
+            indicating_ep = UNKNOWN;
         }
         break;
     }
@@ -842,26 +852,29 @@ static void send_ftms_data_to_ep(int i, const bike_sample_t *raw, uint32_t seq) 
     }
 }
 
+void bridge_bike_data(const bike_sample_t *sample) {
+    if (!online || !sample) return;
+    int64_t now = millis();
+    if (stats.last && now - stats.last >= 1500) bridge_log("WARN gap=%ums", (unsigned)(now - stats.last));
+    stats.last = now;
+    stats.frames++;
+    stats.raw = *sample;
+
+    bike_sample_t smoothed = stats.raw;
+    smoothed.watts = power_smooth_push(&pwr_smooth, stats.raw.watts, cfg.sim.power_smooth_s);
+
+    for (int i = 0; i < 2; i++) {
+        bool is_synth = (cfg.sim.mode == SIM_SYNTHETIC) && ((cfg.sim.scope & (1u << i)) != 0);
+        if (is_synth) continue; // handled by 4 Hz synthetic generator
+        send_ftms_data_to_ep(i, &smoothed, stats.frames);
+    }
+}
+
 void bridge_notify(bool status, const uint8_t *raw, size_t len) {
     if (!online) return;
-    if (!status && len == 8) {
-        int64_t now = millis();
-        if (stats.last && now - stats.last >= 1500) bridge_log("WARN gap=%ums", (unsigned)(now - stats.last));
-        stats.last = now;
-        stats.frames++;
-        stats.raw.speed100 = (uint16_t)(raw[2] | ((uint16_t)raw[3] << 8));
-        stats.raw.rpm2 = (uint16_t)(raw[4] | ((uint16_t)raw[5] << 8));
-        stats.raw.watts = (int16_t)(raw[6] | ((uint16_t)raw[7] << 8));
-        stats.raw.hr_bpm = 0;
-
-        bike_sample_t smoothed = stats.raw;
-        smoothed.watts = power_smooth_push(&pwr_smooth, stats.raw.watts, cfg.sim.power_smooth_s);
-
-        for (int i = 0; i < 2; i++) {
-            bool is_synth = (cfg.sim.mode == SIM_SYNTHETIC) && ((cfg.sim.scope & (1u << i)) != 0);
-            if (is_synth) continue; // handled by 4 Hz synthetic generator
-            send_ftms_data_to_ep(i, &smoothed, stats.frames);
-        }
+    if (!status) {
+        bike_sample_t parsed;
+        if (parse_ftms_bike_data(raw, len, &parsed)) bridge_bike_data(&parsed);
         return;
     }
 
@@ -873,14 +886,17 @@ void bridge_notify(bool status, const uint8_t *raw, size_t len) {
     }
 }
 
-static void respond_control_ep(const uint8_t *v) {
-    if (ep[CONTROL].conn == NO_LINK || !ep[CONTROL].indicate) return;
+static void respond_control_ep(enum endpoint ep_id, const uint8_t *v) {
+    if (ep_id != VIEW && ep_id != CONTROL) return;
+    if (ep[ep_id].conn == NO_LINK || !ep[ep_id].indicate) return;
     struct os_mbuf *m = ble_hs_mbuf_from_flat(v, 3);
     indicating = millis();
-    if (!m || ble_gatts_indicate_custom(ep[CONTROL].conn, ctrl_h, m)) {
+    indicating_ep = ep_id;
+    if (!m || ble_gatts_indicate_custom(ep[ep_id].conn, ctrl_h, m)) {
         stats.errors++;
         bridge_log("ERR indication failed");
         indicating = 0;
+        indicating_ep = UNKNOWN;
         if (trainer_is_live()) trainer_close();
     }
 }
@@ -920,10 +936,16 @@ void bridge_reply(const uint8_t *raw, size_t n) {
         stats.errors++;
         bridge_log("RX %02x%02x%02x rej %ums", raw[0], raw[1], raw[2], stats.last_rtt_ms);
     }
-    if (raw[1] == 0) policy.granted = (raw[2] == 1);
-    if (raw[2] == 5 || (raw[1] == 1 && raw[2] == 1)) policy.granted = false;
+    if (raw[1] == 0) {
+        policy.granted = (raw[2] == 1);
+        policy.owner = policy.granted ? endpoint_to_owner((enum endpoint)src) : OWNER_NONE;
+    }
+    if (raw[2] == 5 || (raw[1] == 1 && raw[2] == 1)) {
+        policy.granted = false;
+        policy.owner = OWNER_NONE;
+    }
     active.n = 0;
-    if (src == CONTROL) respond_control_ep(raw);
+    if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, raw);
 }
 
 static void update_light(void) {
@@ -1113,6 +1135,7 @@ static void tick(struct ble_npl_event *event) {
             bridge_log("ERR ctrl timeout");
             active.n = 0;
             indicating = 0;
+            indicating_ep = UNKNOWN;
             if (trainer_is_live()) trainer_close();
         } else if (!active.n && !indicating && queued) {
             active = queue[0];
@@ -1126,7 +1149,7 @@ static void tick(struct ble_npl_event *event) {
                 uint8_t reply[3] = { 128, active.raw[0], 4 };
                 uint8_t src = active.src;
                 active.n = 0;
-                if (src == CONTROL) respond_control_ep(reply);
+                if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, reply);
                 ble_npl_callout_reset(&timer, ble_npl_time_ms_to_ticks32(40));
                 return;
             }
@@ -1151,7 +1174,7 @@ static void tick(struct ble_npl_event *event) {
                 uint8_t reply[3] = { 128, active.raw[0], err };
                 uint8_t src = active.src;
                 active.n = 0;
-                if (src == CONTROL) respond_control_ep(reply);
+                if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, reply);
             } else {
                 memcpy(active.raw, out_cmd, active.n);
                 if (clamped) bridge_log("CLAMP %s", hx);
@@ -1170,11 +1193,17 @@ static void tick(struct ble_npl_event *event) {
                     uint8_t reply[3] = { 128, active.raw[0], 1 };
                     stats.ok++;
                     record_accepted_mode(active.raw);
-                    if (active.raw[0] == 0) policy.granted = true;
-                    if (active.raw[0] == 1) policy.granted = false;
+                    if (active.raw[0] == 0) {
+                        policy.granted = true;
+                        policy.owner = endpoint_to_owner((enum endpoint)active.src);
+                    }
+                    if (active.raw[0] == 1) {
+                        policy.granted = false;
+                        policy.owner = OWNER_NONE;
+                    }
                     uint8_t src = active.src;
                     active.n = 0;
-                    if (src == CONTROL) respond_control_ep(reply);
+                    if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, reply);
                 }
             }
         }
@@ -1253,7 +1282,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.4.0 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.5.0 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

@@ -95,7 +95,12 @@ static int read_cb(uint16_t c, const struct ble_gatt_error *err, struct ble_gatt
     if (OS_MBUF_PKTLEN(attr->om) != bytes || os_mbuf_copydata(attr->om, 0, bytes, v)) return fail(-3);
     if (bytes == 8) {
         policy.capabilities = v[2] & 0x200cu;
-        return checked(ble_gattc_read(c, h[RANGE], read_cb, NULL));
+        if (h[RANGE]) return checked(ble_gattc_read(c, h[RANGE], read_cb, NULL));
+        policy.lo = 0;
+        policy.hi = cfg.power_max;
+        policy.step = 1;
+        sub = CP;
+        return subscribe_next();
     }
     policy.lo = (int16_t)v[0] < 0 ? 0 : v[0];
     policy.hi = v[1];
@@ -114,7 +119,7 @@ static int chr_cb(uint16_t c, const struct ble_gatt_error *err, const struct ble
         return 0;
     }
     if (err->status != BLE_HS_EDONE) return fail(err->status);
-    for (int i = 0; i < NUM; i++) if (!h[i]) return fail(-5);
+    for (int i = 0; i < RANGE; i++) if (!h[i]) return fail(-5);
     return checked(ble_gattc_read(c, h[FEATURE], read_cb, NULL));
 }
 
@@ -196,19 +201,23 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         int n = OS_MBUF_PKTLEN(e->notify_rx.om);
         if (!n || n > (int)sizeof(raw) || os_mbuf_copydata(e->notify_rx.om, 0, n, raw)) break;
         if (id == h[DATA] && sub < 0) {
-            if (n == 8 && raw[0] == 0x44 && raw[1] == 0) {
+            bike_sample_t parsed;
+            if (parse_ftms_bike_data(raw, (size_t)n, &parsed)) {
                 deadline = millis() + (int64_t)cfg.stale_timeout_ms;
                 if (!live) {
                     live = true;
                     bridge_online();
                 }
-                bridge_notify(false, raw, (size_t)n);
+                bridge_bike_data(&parsed);
             } else if (!last_bad_fmt || millis() - last_bad_fmt >= 5000) {
                 last_bad_fmt = millis();
                 bridge_log("WARN 2AD2 len=%d f=%02x%02x", n, n > 0 ? raw[0] : 0, n > 1 ? raw[1] : 0);
             }
         } else if (id == h[STATUS]) {
-            if (raw[0] == 1 || raw[0] == 255) policy.granted = false;
+            if (raw[0] == 1 || raw[0] == 255) {
+                policy.granted = false;
+                policy.owner = OWNER_NONE;
+            }
             bridge_notify(true, raw, (size_t)n);
         } else if (id == h[CP] && e->notify_rx.indication) {
             bridge_reply(raw, (size_t)n);

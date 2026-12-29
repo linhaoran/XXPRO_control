@@ -11,7 +11,7 @@
 
 int main(void) {
     // 1. Legacy compatibility tests
-    policy_t p = { 0x200c, 0, 500, 1, false };
+    policy_t p = { 0x200c, 0, 500, 1, false, OWNER_NONE };
     uint8_t cmd[] = { 5, 0xf4, 1 }, req[] = { 0 }, sim[] = { 17, 0, 0, 44, 1, 40, 51 };
     uint8_t name[] = "\x13\x09Think XX01-1004014";
     assert(trainer_name(name, sizeof(name) - 1));
@@ -196,8 +196,57 @@ int main(void) {
     assert(config_decode(blob, &dec));
     assert(dec.sim.power_smooth_s == 10);
 
+    // 10. General FTMS 0x2AD2 Indoor Bike Data parser (8B XX-Pro, 9B HR, full multi-field, truncated)
+    bike_sample_t parsed = {0};
+    // XX-Pro standard 8B: flags=0x0044 (speed + cadence + power)
+    uint8_t xxpro8[] = { 0x44, 0x00, 0x88, 0x13, 0xB4, 0x00, 0xC8, 0x00 }; // 50.00 km/h, 90.0 rpm, 200 W
+    assert(parse_ftms_bike_data(xxpro8, sizeof(xxpro8), &parsed));
+    assert(parsed.speed100 == 5000 && parsed.rpm2 == 180 && parsed.watts == 200 && parsed.hr_bpm == 0);
+    // 9B with HR: flags=0x0244
+    uint8_t hr9[] = { 0x44, 0x02, 0xB8, 0x0B, 0xA0, 0x00, 0x96, 0x00, 148 };
+    assert(parse_ftms_bike_data(hr9, sizeof(hr9), &parsed));
+    assert(parsed.speed100 == 3000 && parsed.rpm2 == 160 && parsed.watts == 150 && parsed.hr_bpm == 148);
+    // Multi-field third-party FTMS: flags=0x0B76 (speed + avg_spd + cad + dist3 + res + power + energy5 + hr + elapsed = 25B)
+    uint8_t full25[] = {
+        0x76, 0x0B,
+        0x60, 0x09, // speed = 24.00 km/h
+        0x00, 0x00, // avg speed
+        0xAA, 0x00, // cad = 85.0 rpm (170)
+        0x10, 0x20, 0x00, // distance 3B
+        0x0A, 0x00, // resistance level
+        0xFA, 0x00, // watts = 250
+        1, 0, 2, 0, 3, // energy 5B
+        162, // HR = 162 bpm
+        0x3C, 0x00 // elapsed = 60s
+    };
+    assert(parse_ftms_bike_data(full25, sizeof(full25), &parsed));
+    assert(parsed.speed100 == 2400 && parsed.rpm2 == 170 && parsed.watts == 250 && parsed.hr_bpm == 162);
+    // Truncated packet must fail
+    assert(!parse_ftms_bike_data(full25, sizeof(full25) - 1, &parsed));
+    assert(!parse_ftms_bike_data(xxpro8, 1, &parsed));
+
+    // 11. CTRL_MODE_EP0 & CTRL_MODE_AUTO dynamic first-come-first-served arbitration
+    config_defaults(&cfg);
+    policy_t ap = { 0x200c, 0, 500, 1, true, OWNER_NONE };
+    cfg.ctrl_mode = CTRL_MODE_EP0;
+    assert(endpoint_can_control(&cfg, VIEW) && !endpoint_can_control(&cfg, CONTROL));
+    assert(process_control_cmd(&ap, &cfg, VIEW, erg200, 3, out, &clamped) == 0);
+    assert(process_control_cmd(&ap, &cfg, CONTROL, erg200, 3, out, &clamped) == 5);
+
+    cfg.ctrl_mode = CTRL_MODE_AUTO;
+    assert(endpoint_can_control(&cfg, VIEW) && endpoint_can_control(&cfg, CONTROL));
+    // Owner unset -> either can acquire
+    assert(process_control_cmd(&ap, &cfg, VIEW, req0, 1, out, &clamped) == 0);
+    // Once EP0 owns control, EP1 is blocked with 0x05
+    ap.owner = OWNER_EP0;
+    assert(process_control_cmd(&ap, &cfg, VIEW, erg200, 3, out, &clamped) == 0);
+    assert(process_control_cmd(&ap, &cfg, CONTROL, erg200, 3, out, &clamped) == 5);
+    // Once released, EP1 can acquire
+    ap.owner = OWNER_NONE;
+    assert(process_control_cmd(&ap, &cfg, CONTROL, erg200, 3, out, &clamped) == 0);
+
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);
-    puts("PASS: policy, clamp, modes, reverse-ERG, sim/scale, HR, NVS codec, button, CPS, scan, smooth");
+    puts("PASS: policy, clamp, modes, EP0/AUTO, reverse-ERG, FTMS-2AD2, sim/scale, HR, NVS, button, CPS, scan, smooth");
     return 0;
 }
