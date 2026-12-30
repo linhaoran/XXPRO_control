@@ -204,8 +204,10 @@ body.has-dirty .container { padding-bottom: 92px; }
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+  text-decoration: none;
   transition: transform 0.06s ease, opacity 0.15s ease, border-color 0.15s ease;
 }
+.btn:hover { border-color: var(--accent); }
 .btn:active { transform: scale(0.98); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn.primary { background: var(--accent); color: #071915; border-color: var(--accent); }
