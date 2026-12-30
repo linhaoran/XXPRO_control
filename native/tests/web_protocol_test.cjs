@@ -32,6 +32,7 @@ for (const m of jsSrc.matchAll(/data-tab="([^"]+)"/g)) {
 
 // 3. Config binary codec round-trip (defaults + extreme values)
 const def = app.defaultConfig();
+assert.strictEqual(def.hrOutFlags, app.HR_OUT_PAUSE_WHEN_ZERO);
 const defBytes = app.encodeConfig(def);
 assert.strictEqual(defBytes.length, app.CFG_LEN);
 assert.deepStrictEqual(app.decodeConfig(new DataView(defBytes.buffer)), def);
@@ -39,7 +40,7 @@ assert.deepStrictEqual(app.decodeConfig(new DataView(defBytes.buffer)), def);
 const custom = {
   ctrlMode: 0,
   limitAction: 1,
-  sysFlags: 0x3f,
+  sysFlags: 0x7f,
   powerMax: 1850,
   gradeLimit: 1500,
   staleTimeoutMs: 12000,

@@ -27,6 +27,7 @@ const SYS_FLAG_PERSIST_SIM    = 0x04;
 const SYS_FLAG_EXPOSE_HRS     = 0x08;
 const SYS_FLAG_EP0_DISABLE    = 0x10;
 const SYS_FLAG_EP1_DISABLE    = 0x20;
+const SYS_FLAG_DEBUG_LOG      = 0x40;
 
 const HR_OUT_BLE_ADV          = 0x01;
 const HR_OUT_FTMS_EP0         = 0x02;
@@ -177,7 +178,7 @@ function defaultConfig() {
     ctrlName: 'XXPRO-CTRL',
     hrName: '',
     ep0Name: '',
-    hrOutFlags: 0,
+    hrOutFlags: HR_OUT_PAUSE_WHEN_ZERO,
     hrAdvName: 'XXPRO-HR',
     tacxFlags: 0,
     tacxModel: 0,
@@ -754,7 +755,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     STATE_MIN_LEN, STATE_LEN, CFG_LEN,
     SYS_FLAG_AUTO_RECONNECT, SYS_FLAG_MERGE_DUPS, SYS_FLAG_PERSIST_SIM,
-    SYS_FLAG_EXPOSE_HRS, SYS_FLAG_EP0_DISABLE, SYS_FLAG_EP1_DISABLE,
+    SYS_FLAG_EXPOSE_HRS, SYS_FLAG_EP0_DISABLE, SYS_FLAG_EP1_DISABLE, SYS_FLAG_DEBUG_LOG,
     HR_OUT_BLE_ADV, HR_OUT_FTMS_EP0, HR_OUT_FTMS_EP1, HR_OUT_PAUSE_WHEN_ZERO,
     TACX_FLAG_ENABLE, TACX_FLAG_EMBED_HR, TACX_MODELS,
     EP_ADMIN, EP_ZHIQI, EP_FTMS, EP_TACX, EP_HR, DEFAULT_CTRL_PRIO,
@@ -1344,7 +1345,10 @@ if (typeof document !== 'undefined') {
   }
 
   function classifyLog(text) {
-    const head = (text.split(/\s+/)[0] || '').toUpperCase();
+    const up = text.toUpperCase();
+    const head = (up.split(/\s+/)[0] || '');
+    if (up.startsWith('CTRL PRE_REJ') || up.startsWith('FEC REJ')) return 'REJECT';
+    if (up.startsWith('FEC BAD') || up.startsWith('FEC IGN')) return 'WARN';
     if (['TX', 'RX', 'REJECT', 'CLAMP', 'ERR', 'WARN', 'MANUAL', 'CFG', 'HIST'].includes(head)) return head;
     if (head === 'EXPIRED') return 'WARN';
     if (head === 'BTN') return 'MANUAL';
@@ -1777,6 +1781,8 @@ if (typeof document !== 'undefined') {
     $('chkExposeHrs').checked = !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS);
     $('chkEp0Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
     $('chkEp1Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
+    if ($('chkDebugLog')) $('chkDebugLog').checked = !!(cfg.sysFlags & SYS_FLAG_DEBUG_LOG);
+    updateDebugLogUi();
     if ($('chkHrAdvEnable')) $('chkHrAdvEnable').checked = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
     if ($('chkHrFtmsEp0')) $('chkHrFtmsEp0').checked = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
     if ($('chkHrFtmsEp1')) $('chkHrFtmsEp1').checked = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
@@ -1843,6 +1849,18 @@ if (typeof document !== 'undefined') {
     updateBanner();
   }
 
+  function updateDebugLogUi() {
+    const on = $('chkDebugLog') ? $('chkDebugLog').checked : !!(cfg.sysFlags & SYS_FLAG_DEBUG_LOG);
+    const badge = $('debugModeBadge');
+    if (badge) {
+      badge.textContent = on ? 'Debug 全量' : '仅控阻端';
+      badge.className = 'badge' + (on ? ' warn' : '');
+    }
+    if ($('topDebugBadge')) {
+      $('topDebugBadge').style.display = on ? 'inline-flex' : 'none';
+    }
+  }
+
   let cfgDirty = false;
   function setDirty(flag) {
     cfgDirty = !!flag;
@@ -1866,7 +1884,8 @@ if (typeof document !== 'undefined') {
       ($('chkPersistSim').checked ? SYS_FLAG_PERSIST_SIM : 0) |
       (hrsOn ? SYS_FLAG_EXPOSE_HRS : 0) |
       ($('chkEp0Enable').checked ? 0 : SYS_FLAG_EP0_DISABLE) |
-      ($('chkEp1Enable').checked ? 0 : SYS_FLAG_EP1_DISABLE);
+      ($('chkEp1Enable').checked ? 0 : SYS_FLAG_EP1_DISABLE) |
+      ($('chkDebugLog') && $('chkDebugLog').checked ? SYS_FLAG_DEBUG_LOG : 0);
 
     cfg.simScope = ($('chkScope0').checked ? 1 : 0) | ($('chkScope1').checked ? 2 : 0) | (($('chkScope4') && $('chkScope4').checked) ? 4 : 0);
     cfg.synthPowerW = Number($('inSynthW').value);
@@ -2723,7 +2742,7 @@ if (typeof document !== 'undefined') {
     'chkEp4Enable', 'inTacxModel', 'inTacxName',
     'inHrName', 'chkHrAdvEnable', 'inHrAdvName', 'chkHrPauseZero', 'chkHrTacx',
     'inLimitAction', 'chkMergeDups', 'chkErgRev', 'chkPersistSim',
-    'chkScope0', 'chkScope1', 'chkScope4', 'chkJitter', 'chkAutoSpeed'
+    'chkScope0', 'chkScope1', 'chkScope4', 'chkJitter', 'chkAutoSpeed', 'chkDebugLog'
   ].forEach((id) => {
     const el = $(id);
     if (!el) return;
@@ -2732,6 +2751,7 @@ if (typeof document !== 'undefined') {
       if (id === 'chkEp0Enable' || id === 'chkEp1Enable' || id === 'chkEp4Enable' || id === 'chkHrAdvEnable') {
         updateEpSlotWarn();
       }
+      if (id === 'chkDebugLog') updateDebugLogUi();
       markCfgDirty();
     });
   });

@@ -519,6 +519,23 @@ vm.runInNewContext(jsSrc, sandbox);
   byId.get('chkEp1Enable').dispatch('change');
   assert.strictEqual(byId.get('epSlotWarn').style.display, 'none');
 
+  // 17. v3.10.3/v3.10.4 Debug log mode toggle, badges & SYS_FLAG_DEBUG_LOG (0x40) persistence
+  assert.strictEqual(byId.get('chkDebugLog').checked, false);
+  assert.strictEqual(byId.get('debugModeBadge').textContent, '仅控阻端');
+  assert.strictEqual(byId.get('topDebugBadge').style.display, 'none');
+  byId.get('chkDebugLog').checked = true;
+  byId.get('chkDebugLog').dispatch('change');
+  assert.strictEqual(byId.get('debugModeBadge').textContent, 'Debug 全量');
+  assert.strictEqual(byId.get('topDebugBadge').style.display, 'inline-flex');
+  byId.get('btnApplyAll').click();
+  await new Promise((r) => setTimeout(r, 30));
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual((decodedCfg.sysFlags & proto.SYS_FLAG_DEBUG_LOG) !== 0, true);
+  byId.get('chkDebugLog').checked = false;
+  byId.get('chkDebugLog').dispatch('change');
+  assert.strictEqual(byId.get('debugModeBadge').textContent, '仅控阻端');
+  assert.strictEqual(byId.get('topDebugBadge').style.display, 'none');
+
   console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 82B state w/ EP0-EP4, priority list + lock, Status page, HR relay auto-link, MRU HR history, offline->synth, UI prefs persistence, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);

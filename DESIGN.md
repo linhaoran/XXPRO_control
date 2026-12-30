@@ -132,20 +132,20 @@
 | 70 | `u8` | `reset_reason` | 上次复位原因（`esp_reset_reason()`） |
 | 71 | `u8` | `btn_events` | 板载 BOOT 物理按键累计触发次数 |
 
-### 4.2 `ADMIN_CONFIG` 帧布局（76 字节，Version = 1）
+### 4.2 `ADMIN_CONFIG` 帧布局（169 字节，Version = 1，兼容 76/100/124/144/166B 旧版）
 
 | 偏移 | 类型 | 字段 | 默认值 |
 |---:|---|---|---|
 | 0 | `u8` | `ver` | `1` |
-| 1 | `u8` | `ctrl_mode` | `0` (`EP1`) |
+| 1 | `u8` | `ctrl_mode` | `0` (`PRIO` 按 `ctrl_prio` 仲裁) |
 | 2 | `u8` | `limit_action` | `0` (`REJECT`) |
-| 3 | `u8` | `sys_flags` | `0x03` (`b0:auto_reconnect b1:merge_dups b2:persist_sim`) |
+| 3 | `u8` | `sys_flags` | `0x03`（`b0:auto_reconnect b1:merge_dups b2:persist_sim b3:expose_hrs b4:ep1_disable b5:ep2_disable b6:debug_log`；`debug_log` 仅运行期生效不落盘 NVS，默认关闭仅记录控阻端日志，开启后记录全部端点并对 `CTRL PRE_REJ` / `FEC REJ` 按端点 3s 节流且附 `sup=`，控制台入口位于「工具与日志」页，顶部栏同步显示 `DEBUG` 徽标） |
 | 4..5 | `u16` | `power_max` | `500` |
 | 6..7 | `u16` | `grade_limit` | `300` (±3.00%) |
 | 8..9 | `u16` | `stale_timeout_ms` | `5000` |
 | 10 | `u8` | `led_level` | `26` |
 | 11 | `u8` | `sim_mode` | `0` (`PASSTHROUGH`) |
-| 12 | `u8` | `sim_scope` | `0x03` (`EP0 | EP1`) |
+| 12 | `u8` | `sim_scope` | `0x07` (`EP1 | EP2 | EP3`) |
 | 13 | `u8` | `sim_flags` | `0x02` (`b0:jitter b1:auto_speed b2:erg_rev b3:offline_allow`) |
 | 14..15 | `u16` | `synth_power_w` | `150` |
 | 16..17 | `u16` | `synth_cadence_rpm` | `85` |
@@ -155,6 +155,14 @@
 | 30..53 | `char[24]` | `trainer_name` | `"Think XX01-1004014"` |
 | 54..73 | `char[20]` | `ctrl_name` | `"XXPRO-CTRL"` |
 | 74..75 | `u16` | `reserved` | `0` |
+| 76..99 | `char[24]` | `hr_name` | `""`（首选心率带名，支持通配符） |
+| 100..123 | `char[24]` | `ep0_name` | `""`（EP1 智骑自定义广播名，空则跟随真机） |
+| 124 | `u8` | `hr_out_flags` | `0x08`（`b0:BLE_ADV b1:FTMS_EP1 b2:FTMS_EP2 b3:PAUSE_WHEN_ZERO` 默认开） |
+| 125..143 | `char[19]` | `hr_adv_name` | `"XXPRO-HR"` |
+| 144 | `u8` | `tacx_flags` | `0x00`（`b0:ENABLE b1:EMBED_HR`；`EP3` 开启时全局暴露 `6E40FEC1`） |
+| 145 | `u8` | `tacx_model` | `0` (`NEO 2T`) |
+| 146..165 | `char[20]` | `tacx_name` | `"Tacx Neo 2T 04014"` |
+| 166..168 | `u8[3]` | `ctrl_prio` | `{2, 3, 1}`（`EP2 > EP3 > EP1`） |
 
 ### 4.3 `ADMIN_CMD` 指令表
 

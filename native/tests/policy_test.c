@@ -342,20 +342,20 @@ int main(void) {
     memcpy(cfg.hr_name, "XOSS-X2PRO", 11);
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
-    assert(dec.sys_flags == 0x37);
+    assert(dec.sys_flags == 0x77);
     assert(dec.sim.synth_hr_bpm == 50);
     assert(strcmp(dec.hr_name, "XOSS-X2PRO") == 0);
     cfg.sys_flags = 0xFF;
     cfg.sim.synth_hr_bpm = 240; // clamps to 220 and clears SYS_FLAG_EXPOSE_HRS
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
-    assert(dec.sys_flags == 0x37);
+    assert(dec.sys_flags == 0x77);
     assert(dec.sim.synth_hr_bpm == 220);
     cfg.sys_flags = 0xFF;
     cfg.sim.synth_hr_bpm = 0; // simulation off preserves SYS_FLAG_EXPOSE_HRS
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
-    assert(dec.sys_flags == 0x3F);
+    assert(dec.sys_flags == 0x7F);
     assert(dec.sim.synth_hr_bpm == 0);
 
     // 14. v3.8.3 EP0 custom broadcast name (default empty = follow upstream)
@@ -368,7 +368,7 @@ int main(void) {
 
     // 15. v3.9.0 HR Relay dual-channel flags & standalone EP3 broadcast name
     config_defaults(&cfg);
-    assert(cfg.hr_out_flags == 0);
+    assert(cfg.hr_out_flags == HR_OUT_PAUSE_WHEN_ZERO);
     assert(strcmp(cfg.hr_adv_name, "XXPRO-HR") == 0);
     // When both upstream HR and simulated HR are off, channel 1/2 and Tacx embed HR bits are forced off (keep PAUSE_WHEN_ZERO)
     cfg.hr_out_flags = 0xFF;
@@ -468,6 +468,35 @@ int main(void) {
     dec.tacx_flags = TACX_FLAG_ENABLE | TACX_FLAG_EMBED_HR;
     assert(transform_bike_data(&dec, EP_TACX, &real_hr, 1, &s_out, pkt) == 9);
     assert(s_out.hr_bpm == 149);
+
+    // 18. v3.10.3 Debug log mode filtering (active controller only vs all endpoints)
+    config_defaults(&cfg);
+    assert((cfg.sys_flags & SYS_FLAG_DEBUG_LOG) == 0);
+    assert(ctrl_log_enabled(&cfg, EP_FTMS, EP_FTMS) == true);
+    assert(ctrl_log_enabled(&cfg, EP_ZHIQI, EP_FTMS) == false);
+    assert(ctrl_log_enabled(&cfg, EP_ZHIQI, EP_UNKNOWN) == false);
+    cfg.sys_flags |= SYS_FLAG_DEBUG_LOG;
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert((dec.sys_flags & SYS_FLAG_DEBUG_LOG) != 0);
+    assert(ctrl_log_enabled(&dec, EP_ZHIQI, EP_FTMS) == true);
+    assert(ctrl_log_enabled(&dec, EP_TACX, EP_UNKNOWN) == true);
+
+    // 19. v3.10.4 rej_log_allow 3s rate-limiting & reset semantics
+    rej_log_state_t rs = {0};
+    uint16_t sup = 99;
+    assert(rej_log_allow(&rs, EP_ZHIQI, 1000, &sup) == true && sup == 0);
+    assert(rej_log_allow(&rs, EP_ZHIQI, 1200, &sup) == false);
+    assert(rej_log_allow(&rs, EP_ZHIQI, 3999, &sup) == false);
+    assert(rej_log_allow(&rs, EP_FTMS, 1200, &sup) == true && sup == 0); // independent per endpoint
+    assert(rej_log_allow(&rs, EP_ZHIQI, 4000, &sup) == true && sup == 2);
+    assert(rej_log_allow(&rs, EP_UNKNOWN, 5000, &sup) == false && sup == 0); // out-of-bounds rejected
+    assert(rej_log_allow(&rs, EP_ZHIQI, 4100, &sup) == false);
+    rej_log_reset(&rs, EP_ZHIQI);
+    assert(rej_log_allow(&rs, EP_ZHIQI, 4200, &sup) == true && sup == 0); // reset clears last_ms & sup_cnt
+    assert(rej_log_allow(&rs, EP_ZHIQI, 4300, &sup) == false);
+    rej_log_reset_all(&rs);
+    assert(rej_log_allow(&rs, EP_ZHIQI, 4350, &sup) == true && sup == 0);
 
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);

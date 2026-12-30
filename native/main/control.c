@@ -46,7 +46,7 @@ void config_defaults(xxpro_config_t *c) {
     c->sim.speed_scale_pct = 100;
     memcpy(c->trainer_name, "Think XX01-1004014", 19);
     memcpy(c->ctrl_name, "XXPRO-CTRL", 11);
-    c->hr_out_flags = 0;
+    c->hr_out_flags = HR_OUT_PAUSE_WHEN_ZERO;
     memcpy(c->hr_adv_name, "XXPRO-HR", 9);
     c->tacx_flags = 0;
     c->tacx_model = TACX_MODEL_NEO_2T;
@@ -87,7 +87,8 @@ void config_sanitize(xxpro_config_t *c) {
     }
     if (c->limit_action > LIMIT_CLAMP) c->limit_action = LIMIT_REJECT;
     c->sys_flags &= (SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_PERSIST_SIM |
-                     SYS_FLAG_EXPOSE_HRS | SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE);
+                     SYS_FLAG_EXPOSE_HRS | SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE |
+                     SYS_FLAG_DEBUG_LOG);
     c->power_max = (uint16_t)clamp_int(c->power_max, 50, 2000);
     c->grade_limit = (uint16_t)clamp_int(c->grade_limit, 50, 2000);
     c->stale_timeout_ms = (uint16_t)clamp_int(c->stale_timeout_ms, 2000, 30000);
@@ -349,6 +350,40 @@ bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep) {
         return cfg->ctrl_mode == CTRL_MODE_PRIO;
     }
     return false;
+}
+
+bool ctrl_log_enabled(const xxpro_config_t *cfg, enum endpoint ep, enum endpoint active_ctrl_ep) {
+    if (cfg && (cfg->sys_flags & SYS_FLAG_DEBUG_LOG)) return true;
+    return active_ctrl_ep != EP_UNKNOWN && ep == active_ctrl_ep;
+}
+
+bool rej_log_allow(rej_log_state_t *st, enum endpoint id, int64_t now_ms, uint16_t *out_sup) {
+    if (!st || (unsigned)id >= 5u) {
+        if (out_sup) *out_sup = 0;
+        return false;
+    }
+    if (st->last_ms[id] && (now_ms - st->last_ms[id] < 3000)) {
+        if (st->sup_cnt[id] < 65535u) st->sup_cnt[id]++;
+        return false;
+    }
+    if (out_sup) *out_sup = st->sup_cnt[id];
+    st->sup_cnt[id] = 0;
+    st->last_ms[id] = now_ms;
+    return true;
+}
+
+void rej_log_reset(rej_log_state_t *st, enum endpoint id) {
+    if (!st || (unsigned)id >= 5u) return;
+    st->last_ms[id] = 0;
+    st->sup_cnt[id] = 0;
+}
+
+void rej_log_reset_all(rej_log_state_t *st) {
+    if (!st) return;
+    for (int i = 0; i < 5; i++) {
+        st->last_ms[i] = 0;
+        st->sup_cnt[i] = 0;
+    }
 }
 
 bool hr_endpoint_embed_enabled(const xxpro_config_t *cfg, enum endpoint ep) {

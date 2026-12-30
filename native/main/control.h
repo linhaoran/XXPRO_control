@@ -70,6 +70,7 @@ enum sim_mode { SIM_PASSTHROUGH = 0, SIM_SCALE = 1, SIM_SYNTHETIC = 2 };
 #define SYS_FLAG_EXPOSE_HRS     0x08u
 #define SYS_FLAG_EP0_DISABLE    0x10u
 #define SYS_FLAG_EP1_DISABLE    0x20u
+#define SYS_FLAG_DEBUG_LOG      0x40u
 
 #define HR_OUT_BLE_ADV          0x01u
 #define HR_OUT_FTMS_EP0         0x02u
@@ -167,6 +168,11 @@ typedef struct {
     int32_t sum;
 } power_smoother_t;
 
+typedef struct {
+    int64_t last_ms[5];
+    uint16_t sup_cnt[5];
+} rej_log_state_t;
+
 void config_defaults(xxpro_config_t *c);
 void config_sanitize(xxpro_config_t *c);
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]);
@@ -181,6 +187,10 @@ void hr_hist_record(hr_history_t *h, const char *name);
 int hr_hist_match_rank(const hr_history_t *h, const char *preferred, const uint8_t *adv, size_t n);
 
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep);
+bool ctrl_log_enabled(const xxpro_config_t *cfg, enum endpoint ep, enum endpoint active_ctrl_ep);
+bool rej_log_allow(rej_log_state_t *st, enum endpoint id, int64_t now_ms, uint16_t *out_sup);
+void rej_log_reset(rej_log_state_t *st, enum endpoint id);
+void rej_log_reset_all(rej_log_state_t *st);
 bool hr_endpoint_embed_enabled(const xxpro_config_t *cfg, enum endpoint ep);
 uint8_t endpoint_to_owner(enum endpoint ep);
 enum endpoint resolve_ctrl_ep(const xxpro_config_t *cfg, uint8_t conn_mask, bool trainer_live);

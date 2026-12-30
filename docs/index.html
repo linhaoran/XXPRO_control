@@ -15,12 +15,13 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.10.1</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.10.4</small>
       </div>
     </div>
     <div class="top-actions">
       <a class="btn sm" href="https://linhaoran.github.io/PF550_Z/" target="_blank" rel="noopener noreferrer" title="PF550_Z Sync v2 — nRF52840 蓝牙日志与运维工作台">PF550日志拉取</a>
       <a class="btn sm" href="https://script.google.com/macros/s/AKfycbwAxYq8hpQCyZ-P9RqEwAk8mG3iWeasnKgPFZD-1IABu8PjP8mAIJpLp_ovzx2o5_6F/exec" target="_blank" rel="noopener noreferrer" title="PF550_Z 私人 AI 教练">AI教练</a>
+      <span id="topDebugBadge" class="badge warn" style="display:none">DEBUG</span>
       <span id="connBadge" class="badge"><span class="dot"></span>未连接</span>
       <button id="btnConnect" class="btn primary sm">连接 XXPRO-CFG</button>
       <button id="btnDemo" class="btn sm">离线演示</button>
@@ -440,7 +441,7 @@
                 <input id="inTacxName" type="text" maxlength="18" value="Tacx Neo 2T 04014">
               </div>
             </div>
-            <div class="ep-rule">主广播受 31B 限制仅显示前 11 字节（如 <code>Tacx Neo 2T</code>）；默认不嵌入心率，可在下方通道 ② 勾选「嵌入 EP3 Tacx」。</div>
+            <div class="ep-rule">主广播受 31B 限制仅显示前 11 字节（如 <code>Tacx Neo 2T</code>）；默认不嵌入心率，可在下方通道 ② 勾选「嵌入 EP3 Tacx」。注意：开启 EP3 时全局 GATT 表会暴露 <code>6E40FEC1</code>，可能影响同时连接 EP2 的 MyWhoosh 控阻；使用 MyWhoosh 时请保持 EP3 关闭。</div>
           </div>
         </div>
         <div id="epSlotWarn" class="ep-rule" style="display:none;color:var(--warn);margin-top:8px"></div>
@@ -505,7 +506,7 @@
             </div>
             <label class="toggle" style="margin-bottom:0">
               <div><span>无有效心率时暂停 EP4 广播</span><small>摘下心率带或超时后隐藏空设备</small></div>
-              <input id="chkHrPauseZero" type="checkbox">
+              <input id="chkHrPauseZero" type="checkbox" checked>
             </label>
           </div>
 
@@ -858,7 +859,7 @@
         <h2>
           实时协议与事件日志
           <div class="btn-row">
-            <input id="logFilter" type="text" placeholder="筛选 TX / RX / DISC..." style="width:150px;min-height:32px;padding:4px 8px;font-size:12px">
+            <input id="logFilter" type="text" placeholder="筛选 TX / RX / CTRL / FEC..." style="width:165px;min-height:32px;padding:4px 8px;font-size:12px">
             <button id="btnReplayLog" class="btn sm">拉取历史</button>
             <button id="btnPauseLog" class="btn sm">暂停滚动</button>
             <button id="btnClearLog" class="btn sm">清空</button>
@@ -866,6 +867,13 @@
             <button id="btnExportCsv" class="btn sm">导出 CSV</button>
           </div>
         </h2>
+        <div class="toggle" style="margin:6px 0 10px">
+          <div>
+            <span>Debug 控制日志模式 <span id="debugModeBadge" class="badge">仅控阻端</span></span>
+            <small>关闭（默认）：仅记录当前控阻设备的控制日志；开启：同时记录其他设备的控制点读写/拒绝日志（每 3s 节流并附抑制计数 <code>sup=</code>），仅本次运行生效，重启后自动关闭。</small>
+          </div>
+          <input id="chkDebugLog" type="checkbox">
+        </div>
         <div id="logBox" class="log-box"></div>
       </div>
 
