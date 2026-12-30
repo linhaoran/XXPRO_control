@@ -39,12 +39,12 @@ policy_t policy;
 xxpro_config_t cfg;
 
 static struct ble_npl_callout timer;
-static uint16_t data_h, status_h, ctrl_h, hr_h, cps_h, csc_h, hrs_svc_h;
+static uint16_t data_h, status_h, ctrl_h, cps_h, csc_h;
 static uint16_t admin_state_h, admin_cfg_h, admin_cmd_h, admin_log_h;
 
 static struct endpoint_state {
     uint16_t conn;
-    bool configured, notify, status, indicate, hr_notify, cps_notify, csc_notify;
+    bool configured, notify, status, indicate, cps_notify, csc_notify;
     bool admin_state, admin_cmd, admin_log;
     ble_addr_t addr;
 } ep[3];
@@ -241,7 +241,6 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     if (policy.capabilities & 0x0008u) f2 |= 0x08;
     if (policy.capabilities & 0x2000u) f2 |= 0x10;
     if (policy.capabilities & 0x0004u) f2 |= 0x20;
-    if ((ep[0].conn != NO_LINK && ep[0].hr_notify) || (ep[1].conn != NO_LINK && ep[1].hr_notify)) f2 |= 0x40;
     if ((ep[0].conn != NO_LINK && (ep[0].cps_notify || ep[0].csc_notify)) ||
         (ep[1].conn != NO_LINK && (ep[1].cps_notify || ep[1].csc_notify))) f2 |= 0x80;
     out[3] = f2;
@@ -340,13 +339,6 @@ static bool ep_enabled(int i) {
     return true;
 }
 
-static void apply_hrs_visibility(void) {
-    if (!hrs_svc_h) return;
-    int vis = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) ? 1 : 0;
-    int rc = ble_gatts_svc_set_visibility(hrs_svc_h, vis);
-    if (rc) ESP_LOGW(TAG, "HRS vis=%d rc=%d", vis, rc);
-}
-
 static void sync_ep_enable_state(void) {
     for (int i = 0; i < 2; i++) {
         if (!ep_enabled(i)) {
@@ -424,12 +416,6 @@ static int configure(unsigned i) {
             }
             response = original_rsp;
             response_len = sizeof(original_rsp);
-        } else if (i == 1 && (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && adv_len + 2 <= sizeof(adv)) {
-            // Expose standard BLE Heart Rate Service (0x180D) alongside FTMS only when explicitly enabled
-            memmove(adv + 9, adv + 7, len + 2);
-            adv[3] = 5;
-            adv[7] = 0x0d; adv[8] = 0x18;
-            adv_len += 2;
         }
     }
 
@@ -536,10 +522,6 @@ static int ftms_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ct
     return 0;
 }
 
-static int hr_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
-    return BLE_ATT_ERR_READ_NOT_PERMITTED;
-}
-
 static int cps_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
     if (ctx->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
@@ -580,7 +562,7 @@ static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
 #else
     else if (uuid == 0x2a24) s = "XXPRO";
 #endif
-    else if (uuid == 0x2a26) s = "3.8.0";
+    else if (uuid == 0x2a26) s = "3.8.1";
     if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -601,7 +583,6 @@ static void handle_admin_cmd(const uint8_t *buf, size_t len) {
         config_defaults(&cfg);
         safety_unload_web_manual("reset defaults", false);
         hr_client_close();
-        apply_hrs_visibility();
         sync_ep_enable_state();
         configure(0);
         configure(1);
@@ -811,9 +792,12 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             return os_mbuf_append(ctx->om, raw, sizeof(raw)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
         }
         if (ctx->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
-            if (OS_MBUF_PKTLEN(ctx->om) != ADMIN_CONFIG_LEN) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            unsigned plen = OS_MBUF_PKTLEN(ctx->om);
+            if (plen != ADMIN_CONFIG_LEN && plen != 76u) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             uint8_t raw[ADMIN_CONFIG_LEN];
-            if (os_mbuf_copydata(ctx->om, 0, sizeof(raw), raw)) return BLE_ATT_ERR_UNLIKELY;
+            memset(raw, 0, sizeof(raw));
+            if (os_mbuf_copydata(ctx->om, 0, plen, raw)) return BLE_ATT_ERR_UNLIKELY;
+            if (plen == 76u) memcpy(raw + 76, cfg.hr_name, HR_NAME_MAX);
             xxpro_config_t next;
             if (!config_decode(raw, &next)) return BLE_ATT_ERR_UNLIKELY;
 
@@ -831,18 +815,14 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             else if (cfg.ctrl_mode == CTRL_MODE_WEB) web_manual_active = true;
             else if (mode_chg) clear_control();
 
-            if (hrs_chg) {
-                apply_hrs_visibility();
-                if (hrs_svc_h) ble_svc_gatt_changed(hrs_svc_h, (uint16_t)(hrs_svc_h + 3u));
-                if (!(cfg.sys_flags & SYS_FLAG_EXPOSE_HRS)) hr_client_close();
-            }
+            if (hrs_chg && !(cfg.sys_flags & SYS_FLAG_EXPOSE_HRS)) hr_client_close();
             if (hr_name_chg) hr_client_close();
             if (ep_en_chg) sync_ep_enable_state();
             if (name0_chg) {
                 configure(0);
                 if (trainer_is_live() || trainer_joining()) trainer_close();
             }
-            if (name1_chg || hrs_chg) configure(1);
+            if (name1_chg) configure(1);
             ensure_online_state();
             advertise();
             if ((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining()) {
@@ -877,11 +857,6 @@ static const struct ble_gatt_chr_def ftms_chars[] = {
     CHR16(0x2ad8, ftms_access_cb, BLE_GATT_CHR_F_READ, NULL),
     CHR16(0x2ad9, ftms_access_cb, BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_INDICATE, &ctrl_h),
     CHR16(0x2ada, ftms_access_cb, BLE_GATT_CHR_F_NOTIFY, &status_h),
-    {0}
-};
-
-static const struct ble_gatt_chr_def hrs_chars[] = {
-    CHR16(0x2a37, hr_access_cb, BLE_GATT_CHR_F_NOTIFY, &hr_h),
     {0}
 };
 
@@ -922,7 +897,6 @@ static const struct ble_gatt_svc_def services[] = {
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1826), .characteristics = ftms_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1818), .characteristics = cps_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1816), .characteristics = csc_chars },
-    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180d), .characteristics = hrs_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180a), .characteristics = dis_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = ADMIN_UUID128(0x00), .characteristics = admin_chars },
     {0}
@@ -937,7 +911,7 @@ static void bind_link(int i, uint16_t c) {
         return;
     }
     ep[i].conn = c;
-    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].hr_notify = ep[i].cps_notify = ep[i].csc_notify = false;
+    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].cps_notify = ep[i].csc_notify = false;
     ep[i].admin_state = ep[i].admin_cmd = ep[i].admin_log = false;
     if (i == ADMIN) admin_hb_ms = millis();
     bridge_log("LINK ep=%d h=%u", i, c);
@@ -974,7 +948,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         enum endpoint id = role(e->disconnect.conn.conn_handle);
         if (id == UNKNOWN) break;
         ep[id].conn = NO_LINK;
-        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].hr_notify = ep[id].cps_notify = ep[id].csc_notify = false;
+        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].cps_notify = ep[id].csc_notify = false;
         ep[id].admin_state = ep[id].admin_cmd = ep[id].admin_log = false;
         bridge_log("DISC ep=%d r=%d", id, e->disconnect.reason);
         if (id == VIEW || id == CONTROL) {
@@ -1005,10 +979,6 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
             bridge_log("SUB ep=%d data=%d", id, ep[id].notify);
         } else if (ah == status_h) ep[id].status = e->subscribe.cur_notify;
         else if (ah == ctrl_h) ep[id].indicate = e->subscribe.cur_indicate;
-        else if (ah == hr_h) {
-            ep[id].hr_notify = e->subscribe.cur_notify;
-            bridge_log("SUB ep=%d hr=%d", id, ep[id].hr_notify);
-        }
         else if (ah == cps_h) {
             ep[id].cps_notify = e->subscribe.cur_notify;
             bridge_log("SUB ep=%d cps=%d", id, ep[id].cps_notify);
@@ -1312,22 +1282,10 @@ static void tick(struct ble_npl_event *event) {
         }
     }
 
-    // 1 Hz BLE Heart Rate Service (0x180D) & Cycling Power Service (0x1818)
+    // 1 Hz BLE Cycling Power Service (0x1818) & CSC (0x1816) (0x180D completely removed; HR flows inside FTMS 0x2AD2)
     static int64_t next_1hz;
     if (online && now >= next_1hz) {
         next_1hz = now + 1000;
-        uint8_t hr_out = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS)
-            ? (stats.out.hr_bpm > 0 ? stats.out.hr_bpm : hr_client_bpm())
-            : 0;
-        if (hr_out > 0) {
-            uint8_t hr_pkt[2] = { 0x00, hr_out };
-            for (int i = 0; i < 2; i++) {
-                if (ep[i].conn != NO_LINK && ep[i].hr_notify) {
-                    struct os_mbuf *m = ble_hs_mbuf_from_flat(hr_pkt, sizeof(hr_pkt));
-                    if (m) ble_gatts_notify_custom(ep[i].conn, hr_h, m);
-                }
-            }
-        }
         bool any_cps = (ep[0].conn != NO_LINK && ep[0].cps_notify) || (ep[1].conn != NO_LINK && ep[1].cps_notify);
         if (any_cps) {
             uint8_t cps_pkt[8];
@@ -1546,7 +1504,7 @@ static void on_sync(void) {
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_BT));
     memset(ep, 0, sizeof(ep));
-    static const uint8_t xor_mask[3] = { 0x5a, 0xa5, 0x3c };
+    static const uint8_t xor_mask[3] = { 0x5a, 0xa6, 0x3c };
     for (int i = 0; i < 3; i++) {
         ep[i].conn = NO_LINK;
         ep[i].addr.type = BLE_ADDR_RANDOM;
@@ -1560,8 +1518,6 @@ static void on_sync(void) {
             return;
         }
     }
-    ble_gatts_find_svc(BLE_UUID16_DECLARE(0x180d), &hrs_svc_h);
-    apply_hrs_visibility();
     trainer_reset();
     hr_client_reset();
     advertise(); // Start ADMIN endpoint immediately on boot
@@ -1613,7 +1569,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.8.0 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.8.1 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

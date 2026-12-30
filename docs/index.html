@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.8</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.8.1</small>
       </div>
     </div>
     <div class="top-actions">
@@ -100,7 +100,7 @@
             <div class="kv"><span>在线客户端</span><b id="stClients">0</b></div>
             <div class="kv"><span>EP0 智骑 (镜像)</span><b id="stEp0">离线</b></div>
             <div class="kv"><span>EP1 MyWhoosh</span><b id="stEp1">离线</b></div>
-            <div class="kv"><span>0x180D 心率暴露</span><b id="stHrsCfg">已隐藏</b></div>
+            <div class="kv"><span>FTMS 心率传输</span><b id="stHrsCfg">已关闭</b></div>
             <div class="kv"><span>上游心率带</span><b id="stHrStrap">未启用</b></div>
             <div class="kv"><span>EP0 / EP1 RSSI</span><b id="stRssiEps">—</b></div>
             <div class="kv"><span>当前控制权</span><b id="stOwner">无</b></div>
@@ -320,13 +320,13 @@
 
       <div class="card">
         <h2>
-          心率传输与心率带桥接（0x180D + FTMS）
+          FTMS 心率传输与心率带桥接（已移除 0x180D 服务）
           <button type="button" id="btnApplyHr" class="btn sm primary">应用心率设置</button>
         </h2>
         <label class="toggle hrs-toggle">
           <div>
-            <span>心率传输开关（控制 0x180D）</span>
-            <small>关闭时不提供 0x180D 服务且不向 <code>XXPRO-CTRL</code> (FTMS) 写入心率，避免 MyWhoosh 识别出 0 bpm 假心率。打开后可匹配真实心率带或启用模拟心率。</small>
+            <span>心率传输开关（仅写入 FTMS 0x2AD2）</span>
+            <small>固件已彻底移除 <code>0x180D</code> GATT 服务与广播（并更换 <code>XXPRO-CTRL</code> 蓝牙地址刷新手机缓存），杜绝 MyWhoosh 误识别 0 bpm 心率带。打开后仅将心率带或模拟心率合入 FTMS 数据包。</small>
           </div>
           <input id="chkExposeHrs" type="checkbox">
         </label>
@@ -359,7 +359,7 @@
               <strong>② 心率模拟功能（50–220 bpm，开启后覆盖真实心率带）</strong>
             </div>
             <label class="toggle">
-              <div><span>启用模拟心率</span><small>开启后按下方滑块数值写入 <code>XXPRO-CTRL</code>（FTMS 与 0x180D）</small></div>
+              <div><span>启用模拟心率</span><small>开启后按下方滑块数值写入 <code>XXPRO-CTRL</code>（仅 FTMS <code>0x2AD2</code>）</small></div>
               <input id="chkSimHrEnable" type="checkbox">
             </label>
             <div class="field" style="margin-bottom:0">

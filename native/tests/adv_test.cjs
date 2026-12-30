@@ -24,14 +24,11 @@ ${body}
       uint8_t y[] = {${bytes('11079ecadc240ee5a9e093f3a3b5c1fe406e06162618012000')}};
       assert(adv_len == sizeof x && response_len == sizeof y && !memcmp(x, adv, sizeof x) && !memcmp(y, response, sizeof y));
     }
-    if (i == 1 && !hr_on) {
+    if (i == 1) {
+      // v3.8.1: 0x180D is completely removed; EP1 always advertises pure FTMS (0x1826)
       uint8_t x[] = {${bytes('020106030326180b09585850524f2d4354524c')}};
       uint8_t y[] = {${bytes('06162618012000')}};
       assert(adv_len == sizeof x && response_len == sizeof y && !memcmp(x, adv, sizeof x) && !memcmp(y, response, sizeof y));
-    }
-    if (i == 1 && hr_on) {
-      uint8_t x[] = {${bytes('020106050326180d180b09585850524f2d4354524c')}};
-      assert(adv_len == sizeof x && !memcmp(x, adv, sizeof x));
     }
     if (i == 2) {
       assert(adv_len == 28 && response_len == 11);

@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.8)
+/* XX PRO Web Bluetooth PWA Console (v3.8.1)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -885,7 +885,7 @@ if (typeof document !== 'undefined') {
     if ($('lblSynthHr')) {
       $('lblSynthHr').textContent = (hrsOn && simOn) ? `${$('inSynthHr').value} bpm` : '关闭';
     }
-    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已暴露' : '已隐藏';
+    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已开启 (FTMS)' : '已关闭';
   }
 
   function renderQaList() {
@@ -1235,7 +1235,7 @@ if (typeof document !== 'undefined') {
     $('stClients').textContent = `${clients} 个骑行 App + 控制台`;
     $('stEp0').textContent = ep0Off ? '已停用' : (st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接');
     $('stEp1').textContent = ep1Off ? '已停用' : (st.ep1Conn ? (st.ep1Sub ? '已订阅数据' : '已连接') : '未连接');
-    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已暴露' : '已隐藏';
+    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已开启 (FTMS)' : '已关闭';
     if ($('stHrStrap')) {
       if (!hrsOn) $('stHrStrap').textContent = '未启用';
       else if (st.hrLive) $('stHrStrap').textContent = `${st.rawHrBpm || '—'} bpm (${st.hrRssi > -120 ? st.hrRssi + 'dBm' : '在线'})`;
@@ -1437,7 +1437,7 @@ if (typeof document !== 'undefined') {
       if (!silent) toast('配置已写入板卡并生效');
     } catch (e) {
       appendLog(`ERR writeConfig: ${e.message}`);
-      if (!silent) toast('写入配置失败');
+      if (!silent) toast(`写入配置失败: ${e.message}`);
     }
   }
 
@@ -1473,7 +1473,7 @@ if (typeof document !== 'undefined') {
         renderConfigToUI();
         appendLog(`MANUAL SIM grade=${(g / 100).toFixed(2)}%`);
       } else if (cmd === 0x06) {
-        appendLog('HIST [0s] BOOT v3.8.0 rst=1');
+        appendLog('HIST [0s] BOOT v3.8.1 rst=1');
         appendLog('HIST [12s] LIVE FTMS caps=2008 lo=0 hi=1500');
       } else if (cmd === 0x20) {
         renderFlashLogInfo({ ok: true, usedSectors: 12, totalSectors: 512, usedBytes: 48200, bootId: 7 });
