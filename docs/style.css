@@ -521,6 +521,91 @@ input[type="range"] {
   background: rgba(56, 242, 183, 0.16);
   color: var(--accent);
 }
+.pill-hrs {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(255, 91, 110, 0.18);
+  color: var(--danger);
+}
+
+/* Status Overview Page */
+.status-summary-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.flow-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #0d151f;
+  border: 1px solid var(--border);
+}
+.flow-node {
+  flex: 1 1 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.flow-node strong { font-size: 12px; color: var(--text); }
+.flow-arrow {
+  color: var(--muted);
+  font-size: 18px;
+  font-weight: 700;
+  user-select: none;
+}
+.flow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(142, 165, 190, 0.14);
+  color: var(--muted);
+  width: fit-content;
+}
+.flow-chip.ok { background: rgba(56, 242, 183, 0.16); color: var(--accent); }
+.flow-chip.warn { background: rgba(255, 182, 72, 0.18); color: var(--warn); }
+.flow-chip.bad { background: rgba(255, 91, 110, 0.2); color: var(--danger); }
+.flow-chip.off { opacity: 0.65; }
+.status-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.status-card-head strong { font-size: 14px; }
+.status-ep-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.status-ep-card {
+  padding: 12px;
+  border-radius: 12px;
+  background: #0d151f;
+  border: 1px solid var(--border);
+}
+.status-ep-card.live { border-color: rgba(56, 242, 183, 0.45); }
+.status-ep-card.off { opacity: 0.72; }
 
 .qa-item {
   padding: 12px;

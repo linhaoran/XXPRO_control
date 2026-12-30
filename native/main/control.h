@@ -9,17 +9,18 @@
 
 #define ADMIN_PROTO_VER 1
 #define ADMIN_STATE_LEN 76
-#define ADMIN_CONFIG_LEN 124
-#define ADMIN_FW_MINOR 8
+#define ADMIN_CONFIG_LEN 144
+#define ADMIN_FW_MINOR 9
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 #define HR_NAME_MAX 24
 #define EP0_NAME_MAX 24
+#define HR_ADV_NAME_MAX 19
 
 #define ADV_SVC_FTMS 0x01u
 #define ADV_SVC_HRS  0x02u
 
-enum endpoint { VIEW = 0, CONTROL = 1, ADMIN = 2, UNKNOWN = 3 };
+enum endpoint { VIEW = 0, CONTROL = 1, ADMIN = 2, HR_EP = 3, UNKNOWN = 4 };
 enum ctrl_mode { CTRL_MODE_EP1 = 0, CTRL_MODE_AUTO = 1, CTRL_MODE_WEB = 2, CTRL_MODE_LOCKED = 3, CTRL_MODE_EP0 = 4 };
 enum ctrl_owner { OWNER_NONE = 0, OWNER_EP1 = 1, OWNER_WEB = 2, OWNER_EP0 = 3 };
 enum limit_action { LIMIT_REJECT = 0, LIMIT_CLAMP = 1 };
@@ -31,6 +32,11 @@ enum sim_mode { SIM_PASSTHROUGH = 0, SIM_SCALE = 1, SIM_SYNTHETIC = 2 };
 #define SYS_FLAG_EXPOSE_HRS     0x08u
 #define SYS_FLAG_EP0_DISABLE    0x10u
 #define SYS_FLAG_EP1_DISABLE    0x20u
+
+#define HR_OUT_BLE_ADV          0x01u
+#define HR_OUT_FTMS_EP0         0x02u
+#define HR_OUT_FTMS_EP1         0x04u
+#define HR_OUT_PAUSE_WHEN_ZERO  0x08u
 
 #define SIM_FLAG_JITTER         0x01u
 #define SIM_FLAG_AUTO_SPEED     0x02u
@@ -71,6 +77,8 @@ typedef struct {
     char ctrl_name[CTRL_NAME_MAX];
     char hr_name[HR_NAME_MAX];
     char ep0_name[EP0_NAME_MAX];
+    uint8_t hr_out_flags;
+    char hr_adv_name[HR_ADV_NAME_MAX];
 } xxpro_config_t;
 
 typedef struct {
@@ -125,6 +133,7 @@ bool adv_extract_info(const uint8_t *raw, size_t n, char *name_out, size_t name_
 uint8_t parse_hrs_measurement(const uint8_t *raw, size_t n);
 
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep);
+bool hr_endpoint_embed_enabled(const xxpro_config_t *cfg, enum endpoint ep);
 uint8_t endpoint_to_owner(enum endpoint ep);
 bool parse_ftms_bike_data(const uint8_t *raw, size_t n, bike_sample_t *out);
 uint8_t validate(const policy_t *p, enum endpoint ep, const uint8_t *cmd, size_t n);

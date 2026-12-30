@@ -319,7 +319,38 @@ vm.runInNewContext(jsSrc, sandbox);
   decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
   assert.strictEqual(decodedCfg.ep0Name, '');
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, Flash log dump, CMD 0x06/0x07/0x08/0x11/0x1F/0x20/0x21/0x22, SCAN, HR mutual exclusion, EP0 custom name, HUD, Zones, TSS)');
+  // 9. v3.9.0 HR Relay dual-channel controls, CMD 0x09 reconnect & unified Status page
+  byId.get('chkHrAdvEnable').checked = true;
+  byId.get('chkHrFtmsEp0').checked = true;
+  byId.get('chkHrFtmsEp1').checked = false;
+  byId.get('chkHrPauseZero').checked = true;
+  byId.get('inHrAdvName').value = 'XXPRO-HR-1';
+  byId.get('btnApplySimHr').click();
+  await new Promise((r) => setTimeout(r, 30));
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual(decodedCfg.hrOutFlags, 0x0b); // BLE_ADV | FTMS_EP0 | PAUSE_WHEN_ZERO
+  assert.strictEqual(decodedCfg.hrAdvName, 'XXPRO-HR-1');
+
+  const st76 = new Uint8Array(76);
+  st76.set(makeStateBytes(200, -58, 210), 0);
+  st76[72] = 0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40;
+  st76[73] = (-60) & 0xff;
+  st76[74] = 148;
+  st76[75] = (-64) & 0xff;
+  emitNotify('f0debc9a-7856-3412-7856-341278560001', st76);
+  assert.strictEqual(byId.get('dnEp3Name').textContent, 'XXPRO-HR-1');
+  assert(byId.get('dnEp3Bpm').textContent.includes('148'));
+  assert(byId.get('dnEp3Rssi').textContent.includes('-64 dBm'));
+  assert(byId.get('upHrBpm').textContent.includes('148'));
+  assert(byId.get('dnEp0Hr').textContent.includes('148'));
+  assert(byId.get('dnEp1Hr').textContent.includes('关闭'));
+
+  const cmdCountBefore = writtenCmds.length;
+  byId.get('btnStatusReconnectHr').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(writtenCmds[cmdCountBefore], [0x09]);
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3, Status page, HR relay dual-channel, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

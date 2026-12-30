@@ -59,14 +59,22 @@ const custom = {
   trainerName: 'Think XX01-9999999',
   ctrlName: 'XXPRO-CUSTOM-1',
   hrName: 'XOSS-X2PRO*',
-  ep0Name: 'XXPRO-GARMIN'
+  ep0Name: 'XXPRO-GARMIN',
+  hrOutFlags: 0x0f,
+  hrAdvName: 'MY-HR-BELT'
 };
 const cBytes = app.encodeConfig(custom);
 assert.deepStrictEqual(app.decodeConfig(new DataView(cBytes.buffer)), custom);
-// Backward compatibility: 100B v3.8.0-3.8.2 config decodes with empty ep0Name (follow upstream)
+// Backward compatibility: 100B v3.8.0-3.8.2 config decodes with empty ep0Name & auto-mapped channel 2
 const old100 = app.decodeConfig(new DataView(cBytes.buffer.slice(0, 100)));
 assert.strictEqual(old100.hrName, 'XOSS-X2PRO*');
 assert.strictEqual(old100.ep0Name, '');
+assert.strictEqual(old100.hrOutFlags, app.HR_OUT_FTMS_EP0 | app.HR_OUT_FTMS_EP1);
+assert.strictEqual(old100.hrAdvName, 'XXPRO-HR');
+// Backward compatibility: 124B v3.8.3 config preserves ep0Name & defaults hrAdvName
+const old124 = app.decodeConfig(new DataView(cBytes.buffer.slice(0, 124)));
+assert.strictEqual(old124.ep0Name, 'XXPRO-GARMIN');
+assert.strictEqual(old124.hrAdvName, 'XXPRO-HR');
 // Wrong protocol version rejected
 cBytes[0] = 99;
 assert.strictEqual(app.decodeConfig(new DataView(cBytes.buffer)), null);
@@ -123,14 +131,22 @@ assert.strictEqual(st72.btnEvents, 4);
 const buf76 = new ArrayBuffer(76);
 new Uint8Array(buf76).set(new Uint8Array(buf72));
 const dv76 = new DataView(buf76);
-dv76.setUint8(72, 0x01); // hrLive
+dv76.setUint8(72, 0x01 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80); // hrLive + ep3 + ep0/1 adv + hrStale
 dv76.setInt8(73, -59);
 dv76.setUint8(74, 146);
+dv76.setInt8(75, -63);
 const st76 = app.decodeState(dv76);
 assert.strictEqual(st76.hrLive, true);
 assert.strictEqual(st76.hrJoining, false);
+assert.strictEqual(st76.ep3Adv, true);
+assert.strictEqual(st76.ep3Conn, true);
+assert.strictEqual(st76.ep3Sub, true);
+assert.strictEqual(st76.ep0Adv, true);
+assert.strictEqual(st76.ep1Adv, true);
+assert.strictEqual(st76.hrStale, true);
 assert.strictEqual(st76.hrRssi, -59);
 assert.strictEqual(st76.rawHrBpm, 146);
+assert.strictEqual(st76.ep3Rssi, -63);
 
 // 5. Workout plan parser & Ride Session NP/kJ/distance tracker
 const wk = app.parseWorkoutPlan('100 20, 180x30; 240*15\n9999 2');
@@ -302,7 +318,7 @@ assert.strictEqual(app.crc32(new TextEncoder().encode('123456789')), 0xCBF43926)
   await assert.rejects(p2, /boom/);
   assert.strictEqual(await p3, 'ok3');
   assert.deepStrictEqual(order, ['1-start', '1-end', '2-start', '3-start', '3-end']);
-  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B/72B/76B state, 124B config + 100B compat, EP0 custom name, HR scan/bridge, Flash log B1, RSSI, CSV, GATT queue)');
+  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B/72B/76B state w/ EP3+flags3, 144B config + 100B/124B compat, EP0 custom name, HR relay, Flash log B1, RSSI, CSV, GATT queue)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

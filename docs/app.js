@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.8.3)
+/* XX PRO Web Bluetooth PWA Console (v3.9.0)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -12,7 +12,7 @@ const ADMIN_LOG_UUID   = 'f0debc9a-7856-3412-7856-341278560004';
 const PROTO_VER = 1;
 const STATE_MIN_LEN = 64;
 const STATE_LEN = 76;
-const CFG_LEN = 124;
+const CFG_LEN = 144;
 
 const SYS_FLAG_AUTO_RECONNECT = 0x01;
 const SYS_FLAG_MERGE_DUPS     = 0x02;
@@ -20,6 +20,11 @@ const SYS_FLAG_PERSIST_SIM    = 0x04;
 const SYS_FLAG_EXPOSE_HRS     = 0x08;
 const SYS_FLAG_EP0_DISABLE    = 0x10;
 const SYS_FLAG_EP1_DISABLE    = 0x20;
+
+const HR_OUT_BLE_ADV          = 0x01;
+const HR_OUT_FTMS_EP0         = 0x02;
+const HR_OUT_FTMS_EP1         = 0x04;
+const HR_OUT_PAUSE_WHEN_ZERO  = 0x08;
 
 const SIM_FLAG_JITTER         = 0x01;
 const SIM_FLAG_AUTO_SPEED     = 0x02;
@@ -112,8 +117,15 @@ function decodeState(dv) {
     btnEvents: hasV33 ? dv.getUint8(71) : 0,
     hrLive: !!(f3 & 0x01),
     hrJoining: !!(f3 & 0x02),
+    ep3Adv: !!(f3 & 0x04),
+    ep3Conn: !!(f3 & 0x08),
+    ep3Sub: !!(f3 & 0x10),
+    ep0Adv: !!(f3 & 0x20),
+    ep1Adv: !!(f3 & 0x40),
+    hrStale: !!(f3 & 0x80),
     hrRssi: hasV38 ? dv.getInt8(73) : -127,
-    rawHrBpm: hasV38 ? dv.getUint8(74) : 0
+    rawHrBpm: hasV38 ? dv.getUint8(74) : 0,
+    ep3Rssi: hasV38 ? dv.getInt8(75) : -127
   };
 }
 
@@ -141,17 +153,21 @@ function defaultConfig() {
     trainerName: 'Think XX01-1004014',
     ctrlName: 'XXPRO-CTRL',
     hrName: '',
-    ep0Name: ''
+    ep0Name: '',
+    hrOutFlags: 0,
+    hrAdvName: 'XXPRO-HR'
   };
 }
 
 function decodeConfig(dv) {
   if (dv.byteLength < 76 || dv.getUint8(0) !== PROTO_VER) return null;
   const u8 = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  const sysFlags = dv.getUint8(3);
+  const hasV39 = dv.byteLength >= 144;
   return {
     ctrlMode: dv.getUint8(1),
     limitAction: dv.getUint8(2),
-    sysFlags: dv.getUint8(3),
+    sysFlags,
     powerMax: dv.getUint16(4, true),
     gradeLimit: dv.getUint16(6, true),
     staleTimeoutMs: dv.getUint16(8, true),
@@ -171,7 +187,9 @@ function decodeConfig(dv) {
     trainerName: decodeFixedStr(u8, 30, 24),
     ctrlName: decodeFixedStr(u8, 54, 20),
     hrName: dv.byteLength >= 100 ? decodeFixedStr(u8, 76, 24) : '',
-    ep0Name: dv.byteLength >= 124 ? decodeFixedStr(u8, 100, 24) : ''
+    ep0Name: dv.byteLength >= 124 ? decodeFixedStr(u8, 100, 24) : '',
+    hrOutFlags: hasV39 ? dv.getUint8(124) : ((sysFlags & SYS_FLAG_EXPOSE_HRS) ? (HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1) : 0),
+    hrAdvName: hasV39 ? (decodeFixedStr(u8, 125, 19) || 'XXPRO-HR') : 'XXPRO-HR'
   };
 }
 
@@ -203,6 +221,8 @@ function encodeConfig(c) {
   encodeFixedStr(u8, 54, 20, c.ctrlName);
   encodeFixedStr(u8, 76, 24, c.hrName || '');
   encodeFixedStr(u8, 100, 24, c.ep0Name || '');
+  dv.setUint8(124, (c.hrOutFlags || 0) & 0x0f);
+  encodeFixedStr(u8, 125, 19, c.hrAdvName || 'XXPRO-HR');
   return u8;
 }
 
@@ -658,6 +678,9 @@ function flashRecordsToText(decoded) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     STATE_MIN_LEN, STATE_LEN, CFG_LEN,
+    SYS_FLAG_AUTO_RECONNECT, SYS_FLAG_MERGE_DUPS, SYS_FLAG_PERSIST_SIM,
+    SYS_FLAG_EXPOSE_HRS, SYS_FLAG_EP0_DISABLE, SYS_FLAG_EP1_DISABLE,
+    HR_OUT_BLE_ADV, HR_OUT_FTMS_EP0, HR_OUT_FTMS_EP1, HR_OUT_PAUSE_WHEN_ZERO,
     decodeState, decodeConfig, encodeConfig, defaultConfig,
     createSerialQueue, formatRssiText, formatCsvRow,
     parseWorkoutPlan, calcWorkoutMetrics, getPowerZone, parseZwoXml,
@@ -892,10 +915,153 @@ if (typeof document !== 'undefined') {
       $('lblSynthHr').textContent = simOn ? `${$('inSynthHr').value} bpm` : '关闭';
     }
     if ($('stHrsCfg')) {
-      if (simOn) $('stHrsCfg').textContent = `模拟中 (${$('inSynthHr').value} bpm)`;
-      else if (hrsOn) $('stHrsCfg').textContent = '上行心率 (FTMS)';
+      const ch2Ep0 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
+      const ch2Ep1 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
+      if (ch2Ep0 && ch2Ep1) $('stHrsCfg').textContent = 'EP0 + EP1 (0x2AD2)';
+      else if (ch2Ep0) $('stHrsCfg').textContent = '仅 EP0 (0x2AD2)';
+      else if (ch2Ep1) $('stHrsCfg').textContent = '仅 EP1 (0x2AD2)';
       else $('stHrsCfg').textContent = '已关闭';
     }
+  }
+
+  function setChip(id, text, cls) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'flow-chip' + (cls ? ' ' + cls : '');
+  }
+
+  function setBadge(id, text, cls) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'badge' + (cls ? ' ' + cls : '');
+  }
+
+  function renderStatusPage(st) {
+    if (!$('tab-status')) return;
+    const ctrlLabels = { 0: 'EP1', 1: 'AUTO', 2: 'WEB', 3: 'LOCKED', 4: 'EP0' };
+    const simLabels = { 0: '真实直通', 1: '缩放/偏置', 2: '纯模拟发射' };
+    const ep0Off = !!(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
+    const ep1Off = !!(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
+    const hrsOn = !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS);
+    const simHrOn = cfg.synthHrBpm >= 50;
+    const ch1On = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
+    const ch2Ep0 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
+    const ch2Ep1 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
+    const pauseZero = !!(cfg.hrOutFlags & HR_OUT_PAUSE_WHEN_ZERO);
+    const effHrBpm = simHrOn ? cfg.synthHrBpm : ((hrsOn && st && st.hrLive) ? st.rawHrBpm : 0);
+    const hrSrcTxt = simHrOn ? `模拟 (${cfg.synthHrBpm} bpm)`
+      : ((hrsOn && st && st.hrLive && st.rawHrBpm > 0) ? `心率源 (${st.rawHrBpm} bpm)`
+        : (st && st.outHr > 0 ? `真机兜底 (${st.outHr} bpm)` : '无'));
+
+    if ($('ovFw')) $('ovFw').textContent = st ? `${CHIP_NAMES[st.chip] || 'ESP32'} · v3.${st.fwMinor}` : '—';
+    if ($('ovUptime')) $('ovUptime').textContent = st ? formatUptime(st.uptimeS) : '—';
+    if ($('ovOwner')) $('ovOwner').textContent = st ? (OWNER_NAMES[st.ctrlOwner] || '无') : '无';
+    if ($('ovGranted')) $('ovGranted').textContent = st && st.granted ? '是' : '否';
+    if ($('ovHeap')) $('ovHeap').textContent = st ? `${(st.freeHeap / 1024).toFixed(1)}K / ${(st.minHeap / 1024).toFixed(1)}K` : '—';
+    if ($('ovHrSrc')) $('ovHrSrc').textContent = hrSrcTxt;
+
+    if (!st) {
+      setBadge('ovStateBadge', '等待连接', '');
+      return;
+    }
+
+    if (st.trainerLive) setBadge('ovStateBadge', st.stale ? '真机断流' : '运行正常', st.stale ? 'warn' : 'ok');
+    else if (st.offlineSim) setBadge('ovStateBadge', '离线模拟', 'warn');
+    else setBadge('ovStateBadge', '待机/搜索中', '');
+
+    // Flow strip
+    setChip('flowUpTrainer', st.trainerLive ? (st.stale ? '骑行台: 断流' : `骑行台: ${st.rawWatts}W`) : (st.offlineSim ? '骑行台: 离线模拟' : '骑行台: 离线'),
+      st.trainerLive ? (st.stale ? 'warn' : 'ok') : (st.offlineSim ? 'warn' : 'off'));
+    setChip('flowUpHr', simHrOn ? `心率源: 模拟 ${cfg.synthHrBpm}` : (!hrsOn ? '心率源: 未启用' : (st.hrLive ? `心率源: ${st.rawHrBpm}bpm` : (st.hrStale ? '心率源: 超时' : '心率源: 搜索'))),
+      simHrOn ? 'warn' : (!hrsOn ? 'off' : (st.hrLive ? 'ok' : (st.hrStale ? 'bad' : 'warn'))));
+    setChip('flowEngineMode', `${simLabels[cfg.simMode] || '直通'}${cfg.simMode === 1 ? ` ${ (cfg.powerScalePct / 100).toFixed(2) }x` : ''}`, cfg.simMode === 0 ? 'ok' : 'warn');
+    setChip('flowEngineCtrl', `控阻: ${ctrlLabels[cfg.ctrlMode] || 'EP1'}`, st.webManual ? 'bad' : 'ok');
+    setChip('flowDnEp0', ep0Off ? 'EP0: 停用' : (st.ep0Conn ? (st.ep0Sub ? 'EP0: 推送中' : 'EP0: 已连') : (st.ep0Adv ? 'EP0: 广播中' : 'EP0: 离线')),
+      ep0Off ? 'off' : (st.ep0Sub ? 'ok' : (st.ep0Conn || st.ep0Adv ? 'warn' : 'off')));
+    setChip('flowDnEp1', ep1Off ? 'EP1: 停用' : (st.ep1Conn ? (st.ep1Sub ? 'EP1: 推送中' : 'EP1: 已连') : (st.ep1Adv ? 'EP1: 广播中' : 'EP1: 离线')),
+      ep1Off ? 'off' : (st.ep1Sub ? 'ok' : (st.ep1Conn || st.ep1Adv ? 'warn' : 'off')));
+    setChip('flowDnEp2', demoMode ? 'EP2: 演示' : (chars.cfg ? 'EP2: 已连' : 'EP2: 未连'), (demoMode || chars.cfg) ? 'ok' : 'off');
+    setChip('flowDnEp3', !ch1On ? 'EP3: 关闭' : (st.ep3Sub ? `EP3: ${effHrBpm || '静默'}` : (st.ep3Conn ? 'EP3: 已连' : (st.ep3Adv ? 'EP3: 广播' : 'EP3: 暂停'))),
+      !ch1On ? 'off' : (st.ep3Sub && effHrBpm > 0 ? 'ok' : (st.ep3Conn || st.ep3Adv ? 'warn' : 'off')));
+
+    // Upstream Trainer card
+    const modeTxt = MODE_NAMES[st.activeMode] || `0x${st.activeMode.toString(16)}`;
+    const caps = [];
+    if (st.capErg) caps.push('ERG');
+    if (st.capSim) caps.push('SIM');
+    if (st.capRes) caps.push('RES');
+    setBadge('upTrBadge', st.trainerLive ? (st.stale ? '断流' : '在线') : (st.joining ? '连接中' : '离线'), st.trainerLive ? (st.stale ? 'warn' : 'ok') : '');
+    if ($('cardUpTrainer')) $('cardUpTrainer').className = 'status-ep-card' + (st.trainerLive ? ' live' : ' off');
+    if ($('upTrRule')) $('upTrRule').textContent = cfg.trainerName || '—';
+    if ($('upTrRssi')) $('upTrRssi').textContent = formatRssiText(st.trainerRssi).text;
+    if ($('upTrPW')) $('upTrPW').textContent = `${st.rawWatts} W / ${(st.rawRpm2 / 2).toFixed(1)} rpm`;
+    if ($('upTrSH')) $('upTrSH').textContent = `${(st.rawSpeed100 / 100).toFixed(1)} km/h / ${st.outHr > 0 ? st.outHr + ' bpm' : '—'}`;
+    if ($('upTrRxLost')) $('upTrRxLost').textContent = `${st.rxFrames} / ${st.disconnects}`;
+    if ($('upTrCaps')) $('upTrCaps').textContent = `${caps.length ? caps.join('/') : '—'} · ${st.trainerHi ? `${st.trainerLo}-${st.trainerHi}W` : '—'}`;
+    if ($('upTrRtt')) $('upTrRtt').textContent = st.lastCtrlRttMs > 0 ? `${st.lastCtrlRttMs} ms` : '—';
+    if ($('upTrTarget')) $('upTrTarget').textContent = st.activeMode === 5 ? `ERG ${st.activeErgW}W`
+      : (st.activeMode === 17 ? `SIM ${(st.activeGrade100 / 100).toFixed(2)}%`
+        : (st.activeMode === 4 ? `RES ${(st.activeResLevel / 10).toFixed(1)}` : modeTxt));
+
+    // Upstream HR card
+    setBadge('upHrBadge', simHrOn ? '模拟中' : (!hrsOn ? '未启用' : (st.hrLive ? '在线' : (st.hrStale ? '5s超时' : (st.hrJoining ? '连接中' : '搜索中')))),
+      simHrOn ? 'warn' : (!hrsOn ? '' : (st.hrLive ? 'ok' : (st.hrStale ? 'danger' : 'warn'))));
+    if ($('cardUpHr')) $('cardUpHr').className = 'status-ep-card' + ((hrsOn && st.hrLive) || simHrOn ? ' live' : ' off');
+    if ($('upHrRule')) $('upHrRule').textContent = simHrOn ? '模拟覆盖中' : (cfg.hrName || '未设置');
+    if ($('upHrRssi')) $('upHrRssi').textContent = formatRssiText(st.hrRssi).text;
+    if ($('upHrBpm')) $('upHrBpm').textContent = st.rawHrBpm > 0 ? `${st.rawHrBpm} bpm` : '—';
+    if ($('upHrEff')) $('upHrEff').textContent = effHrBpm > 0 ? `${effHrBpm} bpm` : '— (静默)';
+    if ($('upHrSrc')) $('upHrSrc').textContent = hrSrcTxt;
+    if ($('upHrStale')) $('upHrStale').textContent = st.hrStale ? '已触发 (>5s 无包)' : '正常';
+
+    // Policy card
+    setBadge('upPolBadge', simLabels[cfg.simMode] || '直通', cfg.simMode === 0 ? 'ok' : 'warn');
+    if ($('upPolMode')) $('upPolMode').textContent = simLabels[cfg.simMode] || '真实直通';
+    if ($('upPolScale')) $('upPolScale').textContent = `${(cfg.powerScalePct / 100).toFixed(2)}x / ${cfg.powerOffsetW >= 0 ? '+' : ''}${cfg.powerOffsetW}W`;
+    if ($('upPolSmooth')) $('upPolSmooth').textContent = cfg.powerSmoothS > 0 ? `${cfg.powerSmoothS}s` : '关闭';
+    if ($('upPolCtrl')) $('upPolCtrl').textContent = `${ctrlLabels[cfg.ctrlMode] || 'EP1'} (${cfg.limitAction ? 'Clamp' : 'Reject'})`;
+    if ($('upPolLimit')) $('upPolLimit').textContent = `${cfg.powerMax}W / ±${(cfg.gradeLimit / 100).toFixed(1)}%`;
+    if ($('upPolQ')) $('upPolQ').textContent = `${st.queueLen} / ${st.merged} / ${st.errors}`;
+
+    // Downstream EP0
+    setBadge('dnEp0Badge', ep0Off ? '已停用' : (st.ep0Sub ? '订阅中' : (st.ep0Conn ? '已连接' : (st.ep0Adv ? '广播中' : '离线'))),
+      ep0Off ? '' : (st.ep0Sub ? 'ok' : (st.ep0Conn || st.ep0Adv ? 'warn' : '')));
+    if ($('cardDnEp0')) $('cardDnEp0').className = 'status-ep-card' + (ep0Off ? ' off' : (st.ep0Sub || st.ep0Conn ? ' live' : ''));
+    if ($('dnEp0Name')) $('dnEp0Name').textContent = cfg.ep0Name || cfg.trainerName || 'XXPRO-VIEW';
+    if ($('dnEp0State')) $('dnEp0State').textContent = `${st.ep0Adv ? '播' : '停'} / ${st.ep0Conn ? '连' : '断'} / ${st.ep0Sub ? '是' : '否'}`;
+    if ($('dnEp0Rssi')) $('dnEp0Rssi').textContent = formatRssiText(st.ep0Rssi).text;
+    if ($('dnEp0Tx')) $('dnEp0Tx').textContent = String(st.txEp0);
+    if ($('dnEp0Ctrl')) $('dnEp0Ctrl').textContent = (cfg.ctrlMode === 4 || cfg.ctrlMode === 1) ? '可控' : '只读';
+    if ($('dnEp0Hr')) $('dnEp0Hr').textContent = ch2Ep0 ? (effHrBpm > 0 ? `嵌入 ${effHrBpm} bpm` : '待机 (8B 无心率)') : '关闭 (8B)';
+
+    // Downstream EP1
+    setBadge('dnEp1Badge', ep1Off ? '已停用' : (st.ep1Sub ? '订阅中' : (st.ep1Conn ? '已连接' : (st.ep1Adv ? '广播中' : '离线'))),
+      ep1Off ? '' : (st.ep1Sub ? 'ok' : (st.ep1Conn || st.ep1Adv ? 'warn' : '')));
+    if ($('cardDnEp1')) $('cardDnEp1').className = 'status-ep-card' + (ep1Off ? ' off' : (st.ep1Sub || st.ep1Conn ? ' live' : ''));
+    if ($('dnEp1Name')) $('dnEp1Name').textContent = cfg.ctrlName || 'XXPRO-CTRL';
+    if ($('dnEp1State')) $('dnEp1State').textContent = `${st.ep1Adv ? '播' : '停'} / ${st.ep1Conn ? '连' : '断'} / ${st.ep1Sub ? '是' : '否'}`;
+    if ($('dnEp1Rssi')) $('dnEp1Rssi').textContent = formatRssiText(st.ep1Rssi).text;
+    if ($('dnEp1Tx')) $('dnEp1Tx').textContent = String(st.txEp1);
+    if ($('dnEp1Ctrl')) $('dnEp1Ctrl').textContent = (cfg.ctrlMode === 0 || cfg.ctrlMode === 1) ? '可控' : '只读';
+    if ($('dnEp1Hr')) $('dnEp1Hr').textContent = ch2Ep1 ? (effHrBpm > 0 ? `嵌入 ${effHrBpm} bpm` : '待机 (8B 无心率)') : '关闭 (8B)';
+
+    // Downstream EP2
+    setBadge('dnEp2Badge', demoMode ? '离线演示' : (chars.cfg ? '已连接' : '常驻待机'), demoMode ? 'warn' : 'ok');
+    if ($('cardDnEp2')) $('cardDnEp2').className = 'status-ep-card live';
+    if ($('dnEp2Conn')) $('dnEp2Conn').textContent = demoMode ? '演示模式' : (chars.cfg ? '已连接' : '未连接');
+    if ($('dnEp2Err')) $('dnEp2Err').textContent = `${st.drops} / ${st.btnEvents}`;
+
+    // Downstream EP3 (standalone HR)
+    setBadge('dnEp3Badge', !ch1On ? '已关闭' : (st.ep3Sub ? '推送中' : (st.ep3Conn ? '已连接' : (st.ep3Adv ? '广播中' : (pauseZero ? '无心率暂停' : '待机')))),
+      !ch1On ? '' : (st.ep3Sub && effHrBpm > 0 ? 'ok' : (st.ep3Conn || st.ep3Adv ? 'warn' : '')));
+    if ($('cardDnEp3')) $('cardDnEp3').className = 'status-ep-card' + (!ch1On ? ' off' : (st.ep3Sub || st.ep3Conn ? ' live' : ''));
+    if ($('dnEp3Name')) $('dnEp3Name').textContent = cfg.hrAdvName || 'XXPRO-HR';
+    if ($('dnEp3State')) $('dnEp3State').textContent = `${st.ep3Adv ? '播' : '停'} / ${st.ep3Conn ? '连' : '断'} / ${st.ep3Sub ? '是' : '否'}`;
+    if ($('dnEp3Rssi')) $('dnEp3Rssi').textContent = formatRssiText(st.ep3Rssi).text;
+    if ($('dnEp3Bpm')) $('dnEp3Bpm').textContent = !ch1On ? '—' : (effHrBpm > 0 ? `${effHrBpm} bpm` : '静默 (无有效心率)');
+    if ($('dnEp3Zero')) $('dnEp3Zero').textContent = pauseZero ? '静默 + 暂停广播' : '静默不推送';
   }
 
   function renderQaList() {
@@ -1245,9 +1411,16 @@ if (typeof document !== 'undefined') {
     $('stClients').textContent = `${clients} 个骑行 App + 控制台`;
     $('stEp0').textContent = ep0Off ? '已停用' : (st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接');
     $('stEp1').textContent = ep1Off ? '已停用' : (st.ep1Conn ? (st.ep1Sub ? '已订阅数据' : '已连接') : '未连接');
+    if ($('stEp3')) {
+      const ch1On = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
+      $('stEp3').textContent = !ch1On ? '已关闭' : (st.ep3Sub ? '推送中' : (st.ep3Conn ? '已连接' : (st.ep3Adv ? '广播中' : '暂停')));
+    }
     if ($('stHrsCfg')) {
-      if (cfg.synthHrBpm >= 50) $('stHrsCfg').textContent = `模拟中 (${cfg.synthHrBpm} bpm)`;
-      else if (hrsOn) $('stHrsCfg').textContent = '上行心率 (FTMS)';
+      const ch2Ep0 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
+      const ch2Ep1 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
+      if (ch2Ep0 && ch2Ep1) $('stHrsCfg').textContent = 'EP0 + EP1 (0x2AD2)';
+      else if (ch2Ep0) $('stHrsCfg').textContent = '仅 EP0 (0x2AD2)';
+      else if (ch2Ep1) $('stHrsCfg').textContent = '仅 EP1 (0x2AD2)';
       else $('stHrsCfg').textContent = '已关闭';
     }
     if ($('stHrStrap')) {
@@ -1310,6 +1483,7 @@ if (typeof document !== 'undefined') {
     chartPts.push({ outW: st.outWatts, rawW: st.rawWatts, cad: st.outRpm2 / 2 });
     if (chartPts.length > CHART_MAX) chartPts.shift();
     drawChart();
+    renderStatusPage(st);
     updateBanner();
   }
 
@@ -1335,6 +1509,11 @@ if (typeof document !== 'undefined') {
     $('chkExposeHrs').checked = !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS);
     $('chkEp0Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
     $('chkEp1Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
+    if ($('chkHrAdvEnable')) $('chkHrAdvEnable').checked = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
+    if ($('chkHrFtmsEp0')) $('chkHrFtmsEp0').checked = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
+    if ($('chkHrFtmsEp1')) $('chkHrFtmsEp1').checked = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
+    if ($('chkHrPauseZero')) $('chkHrPauseZero').checked = !!(cfg.hrOutFlags & HR_OUT_PAUSE_WHEN_ZERO);
+    if ($('inHrAdvName')) $('inHrAdvName').value = cfg.hrAdvName || 'XXPRO-HR';
     if ($('inEp0Name')) $('inEp0Name').value = cfg.ep0Name || '';
     updateEp0EffName();
 
@@ -1415,6 +1594,12 @@ if (typeof document !== 'undefined') {
     cfg.trainerName = $('inTrainerName').value.trim() || 'Think XX01-1004014';
     cfg.ctrlName = $('inCtrlName').value.trim() || 'XXPRO-CTRL';
     cfg.ep0Name = $('inEp0Name') ? $('inEp0Name').value.trim().slice(0, 22) : '';
+    cfg.hrOutFlags =
+      ($('chkHrAdvEnable') && $('chkHrAdvEnable').checked ? HR_OUT_BLE_ADV : 0) |
+      ($('chkHrFtmsEp0') && $('chkHrFtmsEp0').checked ? HR_OUT_FTMS_EP0 : 0) |
+      ($('chkHrFtmsEp1') && $('chkHrFtmsEp1').checked ? HR_OUT_FTMS_EP1 : 0) |
+      ($('chkHrPauseZero') && $('chkHrPauseZero').checked ? HR_OUT_PAUSE_WHEN_ZERO : 0);
+    cfg.hrAdvName = ($('inHrAdvName') && $('inHrAdvName').value.trim().slice(0, 18)) || 'XXPRO-HR';
     cfg.ledLevel = Number($('inLed').value);
   }
 
@@ -1537,6 +1722,8 @@ if (typeof document !== 'undefined') {
         demoState.rxFrames = demoState.txEp0 = demoState.txEp1 = 0;
         demoState.ok = demoState.req = demoState.btnEvents = 0;
         appendLog('STAT counters cleared (demo)');
+      } else if (cmd === 0x09) {
+        appendLog('HR manual reconnect (demo)');
       } else if (cmd === 0x07) {
         scannedDevices.length = 0;
         renderScanList();
@@ -1853,7 +2040,10 @@ if (typeof document !== 'undefined') {
       const rawSpd = Math.round(2850 + rawW * 2.5);
       const simHrOn = cfg.synthHrBpm >= 50;
       const strapOn = !simHrOn && !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) && !!cfg.hrName;
-      let outW = rawW, outCad = rawCad, outSpd = rawSpd, outHr = simHrOn ? cfg.synthHrBpm : (strapOn ? 142 : 0);
+      const ch1On = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
+      const ch2Any = !!(cfg.hrOutFlags & (HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1));
+      const effHr = simHrOn ? cfg.synthHrBpm : (strapOn ? 142 : 0);
+      let outW = rawW, outCad = rawCad, outSpd = rawSpd, outHr = ch2Any ? effHr : 0;
       if (cfg.simMode === 1) {
         outW = Math.max(0, Math.round(rawW * cfg.powerScalePct / 100 + cfg.powerOffsetW));
         outCad = Math.round(rawCad * cfg.cadenceScalePct / 100);
@@ -1880,10 +2070,13 @@ if (typeof document !== 'undefined') {
         queueLen: 0, disconnects: 0, freeHeap: 164800, minHeap: 149200,
         trainerLo: 0, trainerHi: 1500,
         trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
-        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 8,
+        ep0Rssi: -62, ep1Rssi: -64, fwMinor: 9,
         lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents,
         hrLive: strapOn,
-        hrJoining: false, hrRssi: strapOn ? -58 : -127, rawHrBpm: strapOn ? 142 : 0
+        hrJoining: false, hrRssi: strapOn ? -58 : -127, rawHrBpm: strapOn ? 142 : 0,
+        ep3Adv: ch1On, ep3Conn: ch1On && effHr > 0, ep3Sub: ch1On && effHr > 0,
+        ep0Adv: !(cfg.sysFlags & SYS_FLAG_EP0_DISABLE), ep1Adv: !(cfg.sysFlags & SYS_FLAG_EP1_DISABLE),
+        hrStale: false, ep3Rssi: (ch1On && effHr > 0) ? -61 : -127
       });
     }, 500);
     startHeartbeat();
@@ -2133,6 +2326,8 @@ if (typeof document !== 'undefined') {
   });
   $('btnApplyHr').addEventListener('click', () => writeConfig());
   $('btnApplySimHr').addEventListener('click', () => writeConfig());
+  if ($('btnReconnectHr')) $('btnReconnectHr').addEventListener('click', () => sendCmd([0x09], '已触发心率源重连'));
+  if ($('btnStatusReconnectHr')) $('btnStatusReconnectHr').addEventListener('click', () => sendCmd([0x09], '已触发心率源重连'));
   $('inSmoothS').addEventListener('input', (e) => $('lblSmoothS').textContent = Number(e.target.value) > 0 ? `${e.target.value} 秒平滑` : '0 秒 (关闭)');
   $('inScaleW').addEventListener('input', (e) => $('lblScaleW').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
   $('inOffW').addEventListener('input', (e) => $('lblOffW').textContent = `${Number(e.target.value) >= 0 ? '+' : ''}${e.target.value} W`);

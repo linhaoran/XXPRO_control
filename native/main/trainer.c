@@ -164,7 +164,11 @@ static void found(const ble_addr_t *a, int8_t rssi, const uint8_t *raw, size_t n
     bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining();
     if (want_hr && trainer_name_match(raw, n, cfg.hr_name)) {
         char hr_nm[HR_NAME_MAX];
-        adv_extract_info(raw, n, hr_nm, sizeof(hr_nm), NULL);
+        uint8_t svc_mask = 0;
+        adv_extract_info(raw, n, hr_nm, sizeof(hr_nm), &svc_mask);
+        if (name_has_wildcard(cfg.hr_name) && !(svc_mask & ADV_SVC_HRS)) {
+            return;
+        }
         ble_addr_t peer = *a;
         scanning = false;
         if (ble_gap_disc_cancel()) return;
@@ -277,10 +281,15 @@ void trainer_discovery_start(void) {
 
 void trainer_tick(void) {
     int64_t now = millis();
+    bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining();
     if (link_id == NO_LINK) {
-        if (now >= deadline) {
-            if (cfg.sys_flags & SYS_FLAG_AUTO_RECONNECT) trainer_scan();
-            else deadline = now + 1500;
+        if (now >= deadline && (cfg.sys_flags & SYS_FLAG_AUTO_RECONNECT)) {
+            trainer_scan();
+        } else if (want_hr && now >= hr_scan_next && !scanning && !disc_mode) {
+            hr_scan_next = now + 2500;
+            trainer_scan();
+        } else if (now >= deadline) {
+            deadline = now + 1500;
         }
     } else {
         if (now >= deadline) {
@@ -288,7 +297,6 @@ void trainer_tick(void) {
             trainer_close();
             return;
         }
-        bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining();
         if (want_hr && now >= hr_scan_next && !scanning && !disc_mode) {
             hr_scan_next = now + 2500;
             trainer_scan();

@@ -104,17 +104,18 @@ int main(void) {
     assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 8);
     assert(pkt[0] == 0x44 && pkt[1] == 0x00 && s_out.watts == 200);
 
-    // Scale 120% + 10W offset + independent sim HR 145 (works even when SYS_FLAG_EXPOSE_HRS=0)
+    // Scale 120% + 10W offset + independent sim HR 145 (channel 2 enabled on EP1 only)
     cfg.sim.mode = SIM_SCALE;
     cfg.sim.power_scale_pct = 120;
     cfg.sim.power_offset_w = 10;
     cfg.sim.synth_hr_bpm = 145;
     cfg.sim.flags = 0; // keep scaled speed
     cfg.sim.scope = 0x02; // CONTROL only
+    cfg.hr_out_flags = HR_OUT_FTMS_EP1;
     assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 9);
     assert(pkt[0] == 0x44 && pkt[1] == 0x02 && pkt[8] == 145);
     assert(s_out.watts == 250 && s_out.hr_bpm == 145);
-    // Out-of-scope endpoint with EXPOSE_HRS=0 outputs 8 bytes (hr_bpm=0)
+    // Out-of-scope endpoint with channel 2 off on EP0 outputs 8 bytes (hr_bpm=0)
     assert(transform_bike_data(&cfg, VIEW, &raw, 0, &s_out, pkt) == 8);
     assert(pkt[1] == 0x00 && s_out.hr_bpm == 0);
     cfg.sim.scope = 0x03;
@@ -123,13 +124,13 @@ int main(void) {
     assert(pkt[0] == 0x44 && pkt[1] == 0x02 && pkt[8] == 145);
     assert(s_out.watts == 250);
 
-    // Real HR strap passthrough when EXPOSE_HRS=1 and synth_hr_bpm=0
+    // Real HR strap passthrough when channel 2 enabled on EP1 and synth_hr_bpm=0
     cfg.sim.mode = SIM_PASSTHROUGH;
     cfg.sim.synth_hr_bpm = 0;
     bike_sample_t raw_hr = { 3000, 170, 200, 136 };
     assert(transform_bike_data(&cfg, CONTROL, &raw_hr, 0, &s_out, pkt) == 9);
     assert(pkt[1] == 0x02 && pkt[8] == 136 && s_out.hr_bpm == 136);
-    cfg.sys_flags &= (uint8_t)~SYS_FLAG_EXPOSE_HRS;
+    cfg.hr_out_flags = 0; // Channel 2 off -> drops back to 8-byte packet
     assert(transform_bike_data(&cfg, CONTROL, &raw_hr, 0, &s_out, pkt) == 8);
     assert(pkt[1] == 0x00 && s_out.hr_bpm == 0);
 
@@ -140,8 +141,18 @@ int main(void) {
     cfg.sim.synth_cadence_rpm = 90;
     cfg.sim.synth_hr_bpm = 152;
     cfg.sim.flags = SIM_FLAG_AUTO_SPEED;
+    cfg.hr_out_flags = HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1;
     assert(transform_bike_data(&cfg, VIEW, NULL, 1, &s_out, pkt) == 9);
     assert(s_out.watts == 200 && s_out.rpm2 == 180 && s_out.speed100 == 3240 && s_out.hr_bpm == 152);
+
+    // Channel 2 gating: disable EP0 HR embed -> drops back to 8-byte packet even with synth_hr_bpm set
+    cfg.hr_out_flags = HR_OUT_FTMS_EP1;
+    assert(transform_bike_data(&cfg, VIEW, NULL, 1, &s_out, pkt) == 8);
+    assert(s_out.watts == 200 && s_out.hr_bpm == 0);
+    assert(transform_bike_data(&cfg, CONTROL, NULL, 1, &s_out, pkt) == 9);
+    assert(s_out.hr_bpm == 152);
+    // Restore EP0+EP1 for subsequent tests
+    cfg.hr_out_flags = HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1;
 
     // Scope isolation: only EP1 simulated, EP0 stays passthrough
     cfg.sim.scope = 0x02;
@@ -335,6 +346,28 @@ int main(void) {
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
     assert(strcmp(dec.ep0_name, "XXPRO-GARMIN") == 0);
+
+    // 15. v3.9.0 HR Relay dual-channel flags & standalone EP3 broadcast name
+    config_defaults(&cfg);
+    assert(cfg.hr_out_flags == 0);
+    assert(strcmp(cfg.hr_adv_name, "XXPRO-HR") == 0);
+    cfg.hr_out_flags = 0xFF;
+    memcpy(cfg.hr_adv_name, "MY-HR-BELT", 11);
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(dec.hr_out_flags == 0x0F);
+    assert(strcmp(dec.hr_adv_name, "MY-HR-BELT") == 0);
+    // Zero bpm always falls back to 8-byte packet even when channel 2 enabled
+    bike_sample_t zero_hr = { 3000, 170, 180, 0 };
+    assert(transform_bike_data(&dec, VIEW, &zero_hr, 1, &s_out, pkt) == 8);
+    assert(s_out.hr_bpm == 0 && pkt[1] == 0x00);
+    // Non-zero real HR embedded only on enabled endpoints
+    bike_sample_t real_hr = { 3000, 170, 180, 149 };
+    dec.hr_out_flags = HR_OUT_FTMS_EP0;
+    assert(transform_bike_data(&dec, VIEW, &real_hr, 1, &s_out, pkt) == 9);
+    assert(s_out.hr_bpm == 149 && pkt[1] == 0x02 && pkt[8] == 149);
+    assert(transform_bike_data(&dec, CONTROL, &real_hr, 1, &s_out, pkt) == 8);
+    assert(s_out.hr_bpm == 0 && pkt[1] == 0x00);
 
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);

@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.8.3</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.9.0</small>
       </div>
     </div>
     <div class="top-actions">
@@ -30,6 +30,7 @@
 
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="live">仪表盘</button>
+    <button class="tab" data-tab="status">状态</button>
     <button class="tab" data-tab="upstream">上行设定</button>
     <button class="tab" data-tab="downstream">下行管理</button>
     <button class="tab" data-tab="manual">骑行台直控</button>
@@ -100,6 +101,7 @@
             <div class="kv"><span>在线客户端</span><b id="stClients">0</b></div>
             <div class="kv"><span>EP0 智骑 (镜像)</span><b id="stEp0">离线</b></div>
             <div class="kv"><span>EP1 MyWhoosh</span><b id="stEp1">离线</b></div>
+            <div class="kv"><span>EP3 独立心率广播</span><b id="stEp3">已关闭</b></div>
             <div class="kv"><span>FTMS 心率传输</span><b id="stHrsCfg">已关闭</b></div>
             <div class="kv"><span>上游心率带</span><b id="stHrStrap">未启用</b></div>
             <div class="kv"><span>EP0 / EP1 RSSI</span><b id="stRssiEps">—</b></div>
@@ -164,7 +166,166 @@
       </div>
     </section>
 
-    <!-- TAB 2: UPSTREAM (TRAINER TARGET, WILDCARD SCAN & POWER SCALING) -->
+    <!-- TAB 2: UNIFIED UPSTREAM / DOWNSTREAM STATUS PAGE -->
+    <section id="tab-status" class="tab-panel">
+      <div class="card">
+        <h2>
+          系统运行总览与实时信号流向
+          <div class="btn-row">
+            <span id="ovStateBadge" class="badge">等待连接</span>
+          </div>
+        </h2>
+        <div class="status-summary-bar">
+          <div class="kv"><span>芯片 / 固件</span><b id="ovFw">—</b></div>
+          <div class="kv"><span>运行时长</span><b id="ovUptime">—</b></div>
+          <div class="kv"><span>控阻归属</span><b id="ovOwner">无</b></div>
+          <div class="kv"><span>FTMS 控制权</span><b id="ovGranted">否</b></div>
+          <div class="kv"><span>堆内存 (当前/最低)</span><b id="ovHeap">—</b></div>
+          <div class="kv"><span>心率生效来源</span><b id="ovHrSrc">无</b></div>
+        </div>
+        <div class="flow-strip">
+          <div class="flow-node">
+            <strong>上行信号源</strong>
+            <span id="flowUpTrainer" class="flow-chip off">骑行台: 离线</span>
+            <span id="flowUpHr" class="flow-chip off">心率源: 未启用</span>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-node">
+            <strong>处理与仲裁引擎</strong>
+            <span id="flowEngineMode" class="flow-chip">直通 · 1.0x</span>
+            <span id="flowEngineCtrl" class="flow-chip">控阻: EP1</span>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-node">
+            <strong>下行广播与连接</strong>
+            <span id="flowDnEp0" class="flow-chip off">EP0: 离线</span>
+            <span id="flowDnEp1" class="flow-chip off">EP1: 离线</span>
+            <span id="flowDnEp2" class="flow-chip off">EP2: 未连接</span>
+            <span id="flowDnEp3" class="flow-chip off">EP3: 已关闭</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>上行信号状态（Upstream）</h2>
+        <div class="status-ep-grid">
+          <div class="status-ep-card" id="cardUpTrainer">
+            <div class="status-card-head">
+              <strong>上行骑行台 (FTMS 0x1826)</strong>
+              <span id="upTrBadge" class="badge">离线</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>匹配规则</span><b id="upTrRule">—</b></div>
+              <div class="kv"><span>信号 RSSI</span><b id="upTrRssi">—</b></div>
+              <div class="kv"><span>原始功率 / 踏频</span><b id="upTrPW">—</b></div>
+              <div class="kv"><span>原始速度 / 心率</span><b id="upTrSH">—</b></div>
+              <div class="kv"><span>收帧 rx / 掉线</span><b id="upTrRxLost">0 / 0</b></div>
+              <div class="kv"><span>能力 / 功率范围</span><b id="upTrCaps">—</b></div>
+              <div class="kv"><span>最近控制 RTT</span><b id="upTrRtt">—</b></div>
+              <div class="kv"><span>当前阻力目标</span><b id="upTrTarget">空闲</b></div>
+            </div>
+          </div>
+
+          <div class="status-ep-card" id="cardUpHr">
+            <div class="status-card-head">
+              <strong>上行心率源 (HRS 0x180D)</strong>
+              <div class="btn-row">
+                <span id="upHrBadge" class="badge">未启用</span>
+                <button type="button" id="btnStatusReconnectHr" class="btn sm">重连心率</button>
+              </div>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>匹配规则</span><b id="upHrRule">—</b></div>
+              <div class="kv"><span>信号 RSSI</span><b id="upHrRssi">—</b></div>
+              <div class="kv"><span>原始心率</span><b id="upHrBpm">—</b></div>
+              <div class="kv"><span>生效心率</span><b id="upHrEff">—</b></div>
+              <div class="kv"><span>生效来源</span><b id="upHrSrc">无</b></div>
+              <div class="kv"><span>断流超时状态</span><b id="upHrStale">正常</b></div>
+            </div>
+          </div>
+
+          <div class="status-ep-card" id="cardUpPolicy">
+            <div class="status-card-head">
+              <strong>数据处理与安全策略</strong>
+              <span id="upPolBadge" class="badge">直通</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>数据模式</span><b id="upPolMode">真实直通</b></div>
+              <div class="kv"><span>功率缩放 / 偏置</span><b id="upPolScale">1.00x / 0W</b></div>
+              <div class="kv"><span>平滑窗口</span><b id="upPolSmooth">0s</b></div>
+              <div class="kv"><span>仲裁模式</span><b id="upPolCtrl">EP1</b></div>
+              <div class="kv"><span>上限策略</span><b id="upPolLimit">500W / ±3%</b></div>
+              <div class="kv"><span>队列 / 合并 / 错误</span><b id="upPolQ">0 / 0 / 0</b></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>下行信号状态（Downstream · EP0–EP3）</h2>
+        <div class="status-ep-grid">
+          <div class="status-ep-card" id="cardDnEp0">
+            <div class="status-card-head">
+              <strong>EP0 · 镜像观察端 (智骑/码表)</strong>
+              <span id="dnEp0Badge" class="badge">离线</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>生效广播名</span><b id="dnEp0Name">—</b></div>
+              <div class="kv"><span>广播 / 连接 / 订阅</span><b id="dnEp0State">停 / 断 / 否</b></div>
+              <div class="kv"><span>信号 RSSI</span><b id="dnEp0Rssi">—</b></div>
+              <div class="kv"><span>转发帧 tx0</span><b id="dnEp0Tx">0</b></div>
+              <div class="kv"><span>控阻权限</span><b id="dnEp0Ctrl">只读</b></div>
+              <div class="kv"><span>心率通道 ②</span><b id="dnEp0Hr">关闭</b></div>
+            </div>
+          </div>
+
+          <div class="status-ep-card" id="cardDnEp1">
+            <div class="status-card-head">
+              <strong>EP1 · 第三方控阻端 (MyWhoosh)</strong>
+              <span id="dnEp1Badge" class="badge">离线</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>生效广播名</span><b id="dnEp1Name">XXPRO-CTRL</b></div>
+              <div class="kv"><span>广播 / 连接 / 订阅</span><b id="dnEp1State">停 / 断 / 否</b></div>
+              <div class="kv"><span>信号 RSSI</span><b id="dnEp1Rssi">—</b></div>
+              <div class="kv"><span>转发帧 tx1</span><b id="dnEp1Tx">0</b></div>
+              <div class="kv"><span>控阻权限</span><b id="dnEp1Ctrl">可控</b></div>
+              <div class="kv"><span>心率通道 ②</span><b id="dnEp1Hr">关闭</b></div>
+            </div>
+          </div>
+
+          <div class="status-ep-card" id="cardDnEp2">
+            <div class="status-card-head">
+              <strong>EP2 · Web 管理端 (XXPRO-CFG)</strong>
+              <span id="dnEp2Badge" class="badge ok">常驻</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>广播名</span><b>XXPRO-CFG</b></div>
+              <div class="kv"><span>控制台连接</span><b id="dnEp2Conn">未连接</b></div>
+              <div class="kv"><span>协议版本</span><b>Cfg 144B / St 76B</b></div>
+              <div class="kv"><span>丢包 / 按键事件</span><b id="dnEp2Err">0 / 0</b></div>
+            </div>
+          </div>
+
+          <div class="status-ep-card" id="cardDnEp3">
+            <div class="status-card-head">
+              <strong>EP3 · 独立心率广播 (通道 ①)</strong>
+              <span id="dnEp3Badge" class="badge">已关闭</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>生效广播名</span><b id="dnEp3Name">XXPRO-HR</b></div>
+              <div class="kv"><span>广播 / 连接 / 订阅</span><b id="dnEp3State">停 / 断 / 否</b></div>
+              <div class="kv"><span>信号 RSSI</span><b id="dnEp3Rssi">—</b></div>
+              <div class="kv"><span>输出心率</span><b id="dnEp3Bpm">—</b></div>
+              <div class="kv"><span>0 bpm 保护</span><b id="dnEp3Zero">静默不推送</b></div>
+              <div class="kv"><span>GATT 隔离</span><b>仅 0x180D (独立 MAC)</b></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: UPSTREAM (TRAINER TARGET, WILDCARD SCAN & POWER SCALING) -->
     <section id="tab-upstream" class="tab-panel">
       <div class="card">
         <h2>
@@ -206,12 +367,15 @@
       <div class="card">
         <h2>
           上行心率信号连接与搜索
-          <button type="button" id="btnApplyHr" class="btn sm primary">应用上行心率设置</button>
+          <div class="btn-row">
+            <button type="button" id="btnReconnectHr" class="btn sm">重连心率源</button>
+            <button type="button" id="btnApplyHr" class="btn sm primary">应用上行心率设置</button>
+          </div>
         </h2>
         <label class="toggle hrs-toggle">
           <div>
-            <span>上行心率信号开关（仅写入 FTMS 0x2AD2）</span>
-            <small>开启后自动连接选定的心率广播信号并合入 FTMS <code>0x2AD2</code>。在下行开启心率模拟时会自动关闭此连接。</small>
+            <span>上行心率信号开关（心率带 / 运动手表广播）</span>
+            <small>开启后自动连接选定的 BLE 心率源（<code>0x180D / 0x2A37</code>），支持无骑行台在线独立工作。输出通道请在「下行管理 → 心率转发」中自由勾选 ① 独立广播 / ② 嵌入骑行台信号。</small>
           </div>
           <input id="chkExposeHrs" type="checkbox">
         </label>
@@ -352,6 +516,27 @@
               <span class="badge ok">常驻</span>
             </div>
           </div>
+
+          <div class="ep-card">
+            <div class="ep-head">
+              <div>
+                <strong>EP3 · 独立蓝牙心率广播（通道 ①）</strong>
+                <small>用途：单独模拟标准 BLE 心率带（仅 0x180D，独立 MAC，彻底隔离 EP1 防 0 bpm 冲突）</small>
+              </div>
+              <label class="ep-switch">
+                <input id="chkHrAdvEnable" type="checkbox">
+                <span>启用</span>
+              </label>
+            </div>
+            <div class="field" style="margin:8px 0 6px">
+              <label>EP3 自定义广播名（可见 ASCII，1–18 字节）</label>
+              <input id="inHrAdvName" type="text" maxlength="18" value="XXPRO-HR">
+            </div>
+            <label class="toggle" style="margin-bottom:0">
+              <div><span>无有效心率时暂停 EP3 广播</span><small>避免心率带摘下或超时后仍广播空心率设备</small></div>
+              <input id="chkHrPauseZero" type="checkbox">
+            </label>
+          </div>
         </div>
 
         <div class="btn-row" style="margin-top:10px">
@@ -362,13 +547,24 @@
 
       <div class="card">
         <h2>
-          下行心率模拟（独立开关）
-          <button type="button" id="btnApplySimHr" class="btn sm primary">应用心率模拟</button>
+          心率转发与模拟输出（双通道独立可选）
+          <button type="button" id="btnApplySimHr" class="btn sm primary">应用心率设置</button>
         </h2>
+        <p class="hint">下行心率支持自由组合：可单选 ① 独立蓝牙心率广播（上方 EP3）、单选 ② 嵌入骑行台信号（下方 FTMS 勾选）、双开或全关。无有效心率（0 bpm）时自动静默，不向 App 推送虚假 0 bpm。</p>
+        <div class="grid-2" style="margin-bottom:8px">
+          <label class="toggle">
+            <div><span>通道 ②：嵌入 EP0 智骑 / 码表 (0x2AD2)</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
+            <input id="chkHrFtmsEp0" type="checkbox">
+          </label>
+          <label class="toggle">
+            <div><span>通道 ②：嵌入 EP1 MyWhoosh (0x2AD2)</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
+            <input id="chkHrFtmsEp1" type="checkbox">
+          </label>
+        </div>
         <label class="toggle hrs-toggle">
           <div>
-            <span>启用心率模拟（仅写入 FTMS 0x2AD2）</span>
-            <small>打开模拟时自动关闭上行的心率连接，并按下方滑块数值写入 <code>XXPRO-CTRL</code>（已移除 <code>0x180D</code> 服务）。</small>
+            <span>启用心率模拟（50–220 bpm 测试源）</span>
+            <small>打开模拟时自动关闭上行心率源连接，并按下方滑块数值输出至已启用的通道 ① / ②。</small>
           </div>
           <input id="chkSimHrEnable" type="checkbox">
         </label>

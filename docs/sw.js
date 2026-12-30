@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xxpro-ble-console-v3.8.3';
+const CACHE_NAME = 'xxpro-ble-console-v3.9.0';
 const ASSETS = [
   './',
   './index.html',

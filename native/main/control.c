@@ -46,6 +46,8 @@ void config_defaults(xxpro_config_t *c) {
     c->sim.speed_scale_pct = 100;
     memcpy(c->trainer_name, "Think XX01-1004014", 19);
     memcpy(c->ctrl_name, "XXPRO-CTRL", 11);
+    c->hr_out_flags = 0;
+    memcpy(c->hr_adv_name, "XXPRO-HR", 9);
 }
 
 void config_sanitize(xxpro_config_t *c) {
@@ -88,6 +90,8 @@ void config_sanitize(xxpro_config_t *c) {
         en++;
     }
     c->ep0_name[en] = '\0';
+    c->hr_out_flags &= (HR_OUT_BLE_ADV | HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1 | HR_OUT_PAUSE_WHEN_ZERO);
+    sanitize_name(c->hr_adv_name, HR_ADV_NAME_MAX, "XXPRO-HR");
 }
 
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
@@ -116,6 +120,8 @@ void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
     memcpy(out + 54, c->ctrl_name, CTRL_NAME_MAX);
     memcpy(out + 76, c->hr_name, HR_NAME_MAX);
     memcpy(out + 100, c->ep0_name, EP0_NAME_MAX);
+    out[124] = c->hr_out_flags;
+    memcpy(out + 125, c->hr_adv_name, HR_ADV_NAME_MAX);
 }
 
 bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
@@ -144,6 +150,8 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
     memcpy(out->ctrl_name, in + 54, CTRL_NAME_MAX);
     memcpy(out->hr_name, in + 76, HR_NAME_MAX);
     memcpy(out->ep0_name, in + 100, EP0_NAME_MAX);
+    out->hr_out_flags = in[124];
+    memcpy(out->hr_adv_name, in + 125, HR_ADV_NAME_MAX);
     config_sanitize(out);
     return true;
 }
@@ -239,6 +247,13 @@ bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep) {
     if (!cfg) return false;
     if (ep == VIEW) return cfg->ctrl_mode == CTRL_MODE_EP0 || cfg->ctrl_mode == CTRL_MODE_AUTO;
     if (ep == CONTROL) return cfg->ctrl_mode == CTRL_MODE_EP1 || cfg->ctrl_mode == CTRL_MODE_AUTO;
+    return false;
+}
+
+bool hr_endpoint_embed_enabled(const xxpro_config_t *cfg, enum endpoint ep) {
+    if (!cfg) return false;
+    if (ep == VIEW) return (cfg->hr_out_flags & HR_OUT_FTMS_EP0) != 0;
+    if (ep == CONTROL) return (cfg->hr_out_flags & HR_OUT_FTMS_EP1) != 0;
     return false;
 }
 
@@ -463,10 +478,10 @@ size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
         s.speed100 = (uint16_t)clamp_int(spd, 0, 10000);
     }
 
-    if (apply && cfg->sim.synth_hr_bpm >= 50) {
-        s.hr_bpm = cfg->sim.synth_hr_bpm;
-    } else if (!(cfg->sys_flags & SYS_FLAG_EXPOSE_HRS)) {
+    if (!hr_endpoint_embed_enabled(cfg, ep)) {
         s.hr_bpm = 0;
+    } else if (apply && cfg->sim.synth_hr_bpm >= 50) {
+        s.hr_bpm = cfg->sim.synth_hr_bpm;
     }
 
     if (out) *out = s;

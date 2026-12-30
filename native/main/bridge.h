@@ -28,6 +28,7 @@ void hr_client_tick(void);
 bool hr_client_connecting(void);
 bool hr_client_joining(void);
 bool hr_client_is_live(void);
+bool hr_client_is_stale(void);
 uint8_t hr_client_bpm(void);
 int8_t hr_client_rssi(void);
 

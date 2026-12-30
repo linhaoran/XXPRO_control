@@ -68,12 +68,12 @@ function prepControlForConstexpr() {
   let h = fs.readFileSync(path.join(root, 'native/main/control.h'), 'utf8')
     .replace(/#pragma once/g, '')
     .replace(/#include .*/g, '')
-    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|name_|trainer_|adv_|endpoint_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2');
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|name_|trainer_|adv_|endpoint_|hr_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2');
 
   let c = fs.readFileSync(path.join(root, 'native/main/control.c'), 'utf8')
     .replace(/#include .*/g, '')
     .replace(/^static\s+/gm, 'constexpr ')
-    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|name_|trainer_|adv_|endpoint_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2')
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t)\s+(config_|name_|trainer_|adv_|endpoint_|hr_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2')
     .replace(/static const /g, 'constexpr ')
     .replace(/\(bike_sample_t\)\{0\}/g, 'bike_sample_t{}')
     .replace(/memset\(c,\s*0,\s*sizeof\(\*c\)\)/g, '*c = xxpro_config_t{}')
@@ -86,10 +86,13 @@ function prepControlForConstexpr() {
     .replace(/memcpy\(out \+ 54,\s*c->ctrl_name,\s*CTRL_NAME_MAX\)/g, 'c_memcpy_uc(out + 54, c->ctrl_name, CTRL_NAME_MAX)')
     .replace(/memcpy\(out \+ 76,\s*c->hr_name,\s*HR_NAME_MAX\)/g, 'c_memcpy_uc(out + 76, c->hr_name, HR_NAME_MAX)')
     .replace(/memcpy\(out \+ 100,\s*c->ep0_name,\s*EP0_NAME_MAX\)/g, 'c_memcpy_uc(out + 100, c->ep0_name, EP0_NAME_MAX)')
+    .replace(/memcpy\(out \+ 125,\s*c->hr_adv_name,\s*HR_ADV_NAME_MAX\)/g, 'c_memcpy_uc(out + 125, c->hr_adv_name, HR_ADV_NAME_MAX)')
     .replace(/memcpy\(out->trainer_name,\s*in \+ 30,\s*TRAINER_NAME_MAX\)/g, 'c_memcpy_cu(out->trainer_name, in + 30, TRAINER_NAME_MAX)')
     .replace(/memcpy\(out->ctrl_name,\s*in \+ 54,\s*CTRL_NAME_MAX\)/g, 'c_memcpy_cu(out->ctrl_name, in + 54, CTRL_NAME_MAX)')
     .replace(/memcpy\(out->hr_name,\s*in \+ 76,\s*HR_NAME_MAX\)/g, 'c_memcpy_cu(out->hr_name, in + 76, HR_NAME_MAX)')
     .replace(/memcpy\(out->ep0_name,\s*in \+ 100,\s*EP0_NAME_MAX\)/g, 'c_memcpy_cu(out->ep0_name, in + 100, EP0_NAME_MAX)')
+    .replace(/memcpy\(out->hr_adv_name,\s*in \+ 125,\s*HR_ADV_NAME_MAX\)/g, 'c_memcpy_cu(out->hr_adv_name, in + 125, HR_ADV_NAME_MAX)')
+    .replace(/memcpy\(c->hr_adv_name,\s*"XXPRO-HR",\s*9\)/g, 'c_memcpy_ch(c->hr_adv_name, "XXPRO-HR", 9)')
     .replace(/memcpy\(out,\s*in,\s*n\)/g, 'c_memcpy_u8(out, in, n)')
     .replace(/\bstrlen\(/g, 'c_strlen(')
     .replace(/\bstrcmp\(/g, 'c_strcmp(');
@@ -154,6 +157,7 @@ try {
       .replace(/assert\(([^;]+)\);/g, 'if (!($1)) return __LINE__;')
       .replace(/memcpy\(cfg\.hr_name,\s*"XOSS-X2PRO",\s*11\)/g, 'c_memcpy_ch(cfg.hr_name, "XOSS-X2PRO", 11)')
       .replace(/memcpy\(cfg\.ep0_name,\s*"XXPRO-GARMIN",\s*13\)/g, 'c_memcpy_ch(cfg.ep0_name, "XXPRO-GARMIN", 13)')
+      .replace(/memcpy\(cfg\.hr_adv_name,\s*"MY-HR-BELT",\s*11\)/g, 'c_memcpy_ch(cfg.hr_adv_name, "MY-HR-BELT", 11)')
       .replace(/puts\([^;]+\);/g, '')
       .replace(/\bstrcmp\(/g, 'c_strcmp(');
     const policyPath = path.join(tmpDir, 'policy_test.cpp');
@@ -172,10 +176,13 @@ try {
       .replace('int main(void)', 'constexpr int run_adv_test(void)')
       .replace(/assert\(([^;]+)\);/g, 'if (!($1)) return __LINE__;')
       .replace(/memcpy\(adv,\s*admin_adv,\s*sizeof\(admin_adv\)\)/g, 'c_memcpy_u8(adv, admin_adv, sizeof(admin_adv))')
+      .replace(/memcpy\(adv,\s*hr_hdr,\s*sizeof\(hr_hdr\)\)/g, 'c_memcpy_u8(adv, hr_hdr, sizeof(hr_hdr))')
+      .replace(/memcpy\(adv \+ 13,\s*hname,\s*hlen\)/g, 'c_memcpy_uc(adv + 13, hname, hlen)')
       .replace(/memcpy\(adv,\s*base_adv,\s*9\)/g, 'c_memcpy_u8(adv, base_adv, 9)')
       .replace(/memcpy\(adv \+ 9,\s*name,\s*len\)/g, 'c_memcpy_uc(adv + 9, name, len)')
       .replace(/memcpy\(cfg\.trainer_name,\s*"Think\*",\s*7\)/g, 'c_memcpy_ch(cfg.trainer_name, "Think*", 7)')
       .replace(/memcpy\(cfg\.ep0_name,\s*"XXPRO-GARMIN",\s*13\)/g, 'c_memcpy_ch(cfg.ep0_name, "XXPRO-GARMIN", 13)')
+      .replace(/memcpy\(cfg\.hr_adv_name,\s*"MY-HR-BELT",\s*11\)/g, 'c_memcpy_ch(cfg.hr_adv_name, "MY-HR-BELT", 11)')
       .replace(/memmove\(/g, 'c_memmove_u8(')
       .replace(/memcmp\(response \+ 2,\s*"XXPRO-CFG",\s*9\)/g, 'c_memcmp_uc(response + 2, "XXPRO-CFG", 9)')
       .replace(/memcmp\(/g, 'c_memcmp_u8(')

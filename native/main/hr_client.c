@@ -4,7 +4,7 @@
 
 static uint16_t link_id = NO_LINK;
 static uint16_t svc_start, svc_end, hr_val_h, hr_end_h, hr_cccd_h;
-static bool connecting, live, closing;
+static bool connecting, live, closing, stale_flag;
 static uint8_t hr_bpm;
 static int64_t last_rx_ms, connect_deadline;
 static int8_t last_rssi = -127;
@@ -22,7 +22,7 @@ static int hr_fail(int rc) {
 void hr_client_reset(void) {
     link_id = NO_LINK;
     svc_start = svc_end = hr_val_h = hr_end_h = hr_cccd_h = 0;
-    connecting = live = closing = false;
+    connecting = live = closing = stale_flag = false;
     hr_bpm = 0;
     last_rx_ms = connect_deadline = 0;
     last_rssi = -127;
@@ -136,6 +136,7 @@ static int hr_gap_cb(struct ble_gap_event *e, void *arg) {
             hr_bpm = bpm;
             last_rx_ms = millis();
             live = true;
+            stale_flag = false;
         }
         break;
     }
@@ -176,9 +177,10 @@ void hr_client_tick(void) {
         hr_client_close();
         return;
     }
-    if (live && last_rx_ms && (now - last_rx_ms > 6000)) {
+    if (live && last_rx_ms && (now - last_rx_ms > 5000)) {
         bridge_log("HR stale timeout");
         hr_bpm = 0;
+        stale_flag = true;
         hr_client_close();
     }
 }
@@ -186,9 +188,10 @@ void hr_client_tick(void) {
 bool hr_client_connecting(void) { return connecting; }
 bool hr_client_joining(void) { return connecting || link_id != NO_LINK; }
 bool hr_client_is_live(void) { return live; }
+bool hr_client_is_stale(void) { return stale_flag; }
 
 uint8_t hr_client_bpm(void) {
-    if (!live || !last_rx_ms || (millis() - last_rx_ms > 6000)) return 0;
+    if (!live || !last_rx_ms || (millis() - last_rx_ms > 5000)) return 0;
     return hr_bpm;
 }
 
