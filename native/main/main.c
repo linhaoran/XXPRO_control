@@ -256,6 +256,9 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     if (policy.capabilities & 0x0008u) f2 |= 0x08;
     if (policy.capabilities & 0x2000u) f2 |= 0x10;
     if (policy.capabilities & 0x0004u) f2 |= 0x20;
+    if ((ep[0].conn != NO_LINK && ep[0].hr_notify) ||
+        (ep[1].conn != NO_LINK && ep[1].hr_notify) ||
+        (ep[HR_EP].conn != NO_LINK && ep[HR_EP].hr_notify)) f2 |= 0x40;
     if ((ep[0].conn != NO_LINK && (ep[0].cps_notify || ep[0].csc_notify)) ||
         (ep[1].conn != NO_LINK && (ep[1].cps_notify || ep[1].csc_notify))) f2 |= 0x80;
     out[3] = f2;
@@ -370,12 +373,20 @@ static void sync_ep_enable_state(void) {
     }
 }
 
+static bool ep_hr_service_allowed(enum endpoint id) {
+    if (id == HR_EP) return (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
+    if (id == VIEW) return (cfg.hr_out_flags & HR_OUT_FTMS_EP0) != 0;
+    if (id == CONTROL) return (cfg.hr_out_flags & HR_OUT_FTMS_EP1) != 0;
+    return false;
+}
+
 static void sync_hrs_state(void) {
-    bool en = (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
+    bool any_hr = (cfg.hr_out_flags & (HR_OUT_BLE_ADV | HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1)) != 0;
+    bool en_ep3 = (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
     if (hrs_svc_h) {
-        ble_gatts_svc_set_visibility(hrs_svc_h, en ? 1 : 0);
+        ble_gatts_svc_set_visibility(hrs_svc_h, any_hr ? 1 : 0);
     }
-    if (!en) {
+    if (!en_ep3) {
         if (ep[HR_EP].configured && ble_gap_ext_adv_active(HR_EP)) ble_gap_ext_adv_stop(HR_EP);
         if (ep[HR_EP].conn != NO_LINK) ble_gap_terminate(ep[HR_EP].conn, BLE_ERR_REM_USER_CONN_TERM);
     }
@@ -624,7 +635,7 @@ static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
 #else
     else if (uuid == 0x2a24) s = "XXPRO";
 #endif
-    else if (uuid == 0x2a26) s = "3.9.1";
+    else if (uuid == 0x2a26) s = "3.9.2";
     if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -973,7 +984,7 @@ static const struct ble_gatt_chr_def admin_chars[] = {
 };
 
 static int hrs_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
-    if (role(c) != HR_EP) return BLE_ATT_ERR_READ_NOT_PERMITTED;
+    if (!ep_hr_service_allowed(role(c))) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     if (ctx->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
     if (uuid == 0x2a38) {
@@ -1083,9 +1094,9 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         } else if (ah == csc_h) {
             ep[id].csc_notify = e->subscribe.cur_notify;
             bridge_log("SUB ep=%d csc=%d", id, ep[id].csc_notify);
-        } else if (ah == hr_h && id == HR_EP) {
+        } else if (ah == hr_h && ep_hr_service_allowed(id)) {
             ep[id].hr_notify = e->subscribe.cur_notify;
-            bridge_log("SUB ep=3 hr=%d", ep[id].hr_notify);
+            bridge_log("SUB ep=%d hr=%d", id, ep[id].hr_notify);
         }
         else if (ah == admin_state_h) ep[id].admin_state = e->subscribe.cur_notify;
         else if (ah == admin_cmd_h) ep[id].admin_cmd = e->subscribe.cur_notify;
@@ -1379,15 +1390,21 @@ static void tick(struct ble_npl_event *event) {
         }
     }
 
-    // 1 Hz standalone HR broadcast notification (EP3: XXPRO-HR, independent of trainer online)
+    // 1 Hz BLE Heart Rate Service (0x180D / 0x2A37) notify to allowed endpoints (EP0, EP1, EP3)
     static int64_t next_hr_1hz;
     if (now >= next_hr_1hz) {
         next_hr_1hz = now + 1000;
         uint8_t bpm = effective_hr_bpm();
-        if ((cfg.hr_out_flags & HR_OUT_BLE_ADV) && ep[HR_EP].conn != NO_LINK && ep[HR_EP].hr_notify && bpm > 0) {
+        if (bpm > 0) {
+            static const int hr_eps[3] = { VIEW, CONTROL, HR_EP };
             uint8_t hr_pkt[2] = { 0x00, bpm };
-            struct os_mbuf *m = ble_hs_mbuf_from_flat(hr_pkt, sizeof(hr_pkt));
-            if (m) ble_gatts_notify_custom(ep[HR_EP].conn, hr_h, m);
+            for (int k = 0; k < 3; k++) {
+                int ei = hr_eps[k];
+                if (ep_hr_service_allowed((enum endpoint)ei) && ep[ei].conn != NO_LINK && ep[ei].hr_notify) {
+                    struct os_mbuf *m = ble_hs_mbuf_from_flat(hr_pkt, sizeof(hr_pkt));
+                    if (m) ble_gatts_notify_custom(ep[ei].conn, hr_h, m);
+                }
+            }
         }
     }
 
@@ -1685,7 +1702,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.9.1 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.9.2 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();
