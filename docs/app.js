@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.9.1)
+/* XX PRO Web Bluetooth PWA Console (v3.9.3)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -718,6 +718,7 @@ if (typeof document !== 'undefined') {
   const logs = [];
   const MAX_LOGS = 2000;
   const scannedDevices = [];
+  let hrRecentNames = [];
   let audioCtx = null;
   let ftpWatts = Math.max(60, Math.min(600, Number(localStorage.getItem('xxpro_ftp_v1') || 220) || 220));
   if ($('inFtpW')) $('inFtpW').value = String(ftpWatts);
@@ -1201,7 +1202,42 @@ if (typeof document !== 'undefined') {
     return 'INFO';
   }
 
+  function renderHrRecentList() {
+    const box = $('hrRecentList');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!hrRecentNames.length) {
+      const sm = document.createElement('small');
+      sm.className = 'hint';
+      sm.style.margin = '0';
+      sm.textContent = '暂无历史记录（成功连接心率源后自动保存）';
+      box.appendChild(sm);
+      return;
+    }
+    hrRecentNames.forEach((nm, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn sm';
+      b.textContent = `${idx + 1}. ${nm}`;
+      b.addEventListener('click', () => {
+        $('inHrName').value = nm;
+        cfg.hrName = nm;
+        $('chkExposeHrs').checked = true;
+        $('chkSimHrEnable').checked = false;
+        cfg.synthHrBpm = 0;
+        updateHrUiState();
+        writeConfig();
+      });
+      box.appendChild(b);
+    });
+  }
+
   function appendLog(text) {
+    const histM = text.match(/^HR HIST\s+(.*)$/);
+    if (histM) {
+      hrRecentNames = histM[1].split('|').map((s) => s.trim()).filter(Boolean).slice(0, 3);
+      renderHrRecentList();
+    }
     const sc = parseScanLine(text);
     if (sc) {
       const idx = scannedDevices.findIndex((d) => d.name === sc.name);
@@ -2677,6 +2713,7 @@ if (typeof document !== 'undefined') {
   renderQaList();
   renderWorkoutBars(-1);
   renderSessionUI(null);
+  renderHrRecentList();
   drawChart();
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

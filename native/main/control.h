@@ -14,6 +14,7 @@
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 #define HR_NAME_MAX 24
+#define HR_HIST_MAX 3
 #define EP0_NAME_MAX 24
 #define HR_ADV_NAME_MAX 19
 
@@ -82,6 +83,10 @@ typedef struct {
 } xxpro_config_t;
 
 typedef struct {
+    char names[HR_HIST_MAX][HR_NAME_MAX];
+} hr_history_t;
+
+typedef struct {
     uint16_t speed100;
     uint16_t rpm2;
     int16_t watts;
@@ -131,6 +136,8 @@ bool trainer_name_match(const uint8_t *raw, size_t n, const char *expected);
 bool trainer_name(const uint8_t *raw, size_t n);
 bool adv_extract_info(const uint8_t *raw, size_t n, char *name_out, size_t name_cap, uint8_t *svc_flags);
 uint8_t parse_hrs_measurement(const uint8_t *raw, size_t n);
+void hr_hist_record(hr_history_t *h, const char *name);
+int hr_hist_match_rank(const hr_history_t *h, const char *preferred, const uint8_t *adv, size_t n);
 
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep);
 bool hr_endpoint_embed_enabled(const xxpro_config_t *cfg, enum endpoint ep);

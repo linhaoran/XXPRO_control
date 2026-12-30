@@ -369,6 +369,32 @@ int main(void) {
     assert(transform_bike_data(&dec, CONTROL, &real_hr, 1, &s_out, pkt) == 8);
     assert(s_out.hr_bpm == 0 && pkt[1] == 0x00);
 
+    // 16. v3.9.3 MRU HR history (dedup, max 3, wildcard ignored, priority rank)
+    hr_history_t hh = {0};
+    hr_hist_record(&hh, "Forerunner");
+    hr_hist_record(&hh, "XOSS*"); // wildcard ignored
+    hr_hist_record(&hh, "Polar-H10");
+    hr_hist_record(&hh, "Magene-H64");
+    assert(strcmp(hh.names[0], "Magene-H64") == 0);
+    assert(strcmp(hh.names[1], "Polar-H10") == 0);
+    assert(strcmp(hh.names[2], "Forerunner") == 0);
+    // Recording 4th evicts oldest ("Forerunner")
+    hr_hist_record(&hh, "Coospo-HW9");
+    assert(strcmp(hh.names[0], "Coospo-HW9") == 0);
+    assert(strcmp(hh.names[1], "Magene-H64") == 0);
+    assert(strcmp(hh.names[2], "Polar-H10") == 0);
+    // Case-insensitive dedup moves existing item to top
+    hr_hist_record(&hh, "polar-h10");
+    assert(strcmp(hh.names[0], "polar-h10") == 0);
+    assert(strcmp(hh.names[1], "Coospo-HW9") == 0);
+    assert(strcmp(hh.names[2], "Magene-H64") == 0);
+    uint8_t adv_p[] = { 2, 1, 6, 10, 9, 'P', 'o', 'l', 'a', 'r', '-', 'H', '1', '0' };
+    uint8_t adv_m[] = { 2, 1, 6, 11, 9, 'M', 'a', 'g', 'e', 'n', 'e', '-', 'H', '6', '4' };
+    assert(hr_hist_match_rank(&hh, "", adv_p, sizeof(adv_p)) == 0);
+    assert(hr_hist_match_rank(&hh, "", adv_m, sizeof(adv_m)) == 2);
+    assert(hr_hist_match_rank(&hh, "Magene-H64", adv_m, sizeof(adv_m)) == 0);
+    assert(hr_hist_match_rank(&hh, "Magene-H64", adv_p, sizeof(adv_p)) == 1);
+
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);
     puts("PASS: policy, clamp, modes, EP0/AUTO, reverse-ERG, FTMS-2AD2, sim/scale, HR, NVS, button, CPS, CSC, scan, smooth");

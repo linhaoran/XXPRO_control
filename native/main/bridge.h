@@ -9,6 +9,7 @@ static inline int64_t millis(void) { return esp_timer_get_time() / 1000; }
 
 extern policy_t policy;
 extern xxpro_config_t cfg;
+extern hr_history_t hr_hist;
 
 void trainer_scan(void);
 void trainer_discovery_start(void);
@@ -34,6 +35,8 @@ int8_t hr_client_rssi(void);
 
 void bridge_online(void);
 void bridge_offline(void);
+void bridge_hr_live(const char *name);
+bool hr_has_target(void);
 void bridge_bike_data(const bike_sample_t *sample);
 void bridge_notify(bool status, const uint8_t *data, size_t len);
 void bridge_reply(const uint8_t *data, size_t len);

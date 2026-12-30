@@ -53,6 +53,7 @@ static int hr_write_cb(uint16_t c, const struct ble_gatt_error *err, struct ble_
     last_rx_ms = millis();
     connect_deadline = 0;
     bridge_log("HR live %s", live_name[0] ? live_name : "strap");
+    if (live_name[0]) bridge_hr_live(live_name);
     return 0;
 }
 
@@ -166,7 +167,7 @@ int hr_client_connect(const ble_addr_t *addr, const char *name) {
 }
 
 void hr_client_tick(void) {
-    bool want = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50;
+    bool want = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && hr_has_target() && cfg.sim.synth_hr_bpm < 50;
     if (!want) {
         if (link_id != NO_LINK || connecting) hr_client_close();
         return;

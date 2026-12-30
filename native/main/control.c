@@ -243,6 +243,54 @@ uint8_t parse_hrs_measurement(const uint8_t *raw, size_t n) {
     return (uint8_t)(bpm > 250u ? 250u : bpm);
 }
 
+static bool str_eq_ci(const char *a, const char *b) {
+    size_t i = 0;
+    while (a[i] && b[i]) {
+        if (lower_ascii((uint8_t)a[i]) != lower_ascii((uint8_t)b[i])) return false;
+        i++;
+    }
+    return a[i] == '\0' && b[i] == '\0';
+}
+
+void hr_hist_record(hr_history_t *h, const char *name) {
+    if (!h || !name || !name[0] || name_has_wildcard(name)) return;
+    char clean[HR_NAME_MAX];
+    size_t len = 0;
+    while (len < HR_NAME_MAX - 1 && name[len]) {
+        unsigned char ch = (unsigned char)name[len];
+        if (ch < 32 || ch > 126) break;
+        clean[len] = (char)ch;
+        len++;
+    }
+    clean[len] = '\0';
+    if (!len) return;
+
+    int found = -1;
+    for (int i = 0; i < HR_HIST_MAX; i++) {
+        if (h->names[i][0] && str_eq_ci(h->names[i], clean)) {
+            found = i;
+            break;
+        }
+    }
+    int shift_end = (found >= 0) ? found : (HR_HIST_MAX - 1);
+    for (int i = shift_end; i > 0; i--) {
+        for (size_t k = 0; k < HR_NAME_MAX; k++) h->names[i][k] = h->names[i - 1][k];
+    }
+    for (size_t k = 0; k < HR_NAME_MAX; k++) h->names[0][k] = (k <= len) ? clean[k] : '\0';
+}
+
+int hr_hist_match_rank(const hr_history_t *h, const char *preferred, const uint8_t *adv, size_t n) {
+    if (!adv || !n) return -1;
+    if (preferred && preferred[0] && trainer_name_match(adv, n, preferred)) return 0;
+    if (!h) return -1;
+    for (int i = 0; i < HR_HIST_MAX; i++) {
+        if (h->names[i][0] && trainer_name_match(adv, n, h->names[i])) {
+            return (preferred && preferred[0]) ? (i + 1) : i;
+        }
+    }
+    return -1;
+}
+
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep) {
     if (!cfg) return false;
     if (ep == VIEW) return cfg->ctrl_mode == CTRL_MODE_EP0 || cfg->ctrl_mode == CTRL_MODE_AUTO;

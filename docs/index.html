@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.9.2</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.9.3</small>
       </div>
     </div>
     <div class="top-actions">
@@ -391,7 +391,7 @@
         <label class="toggle hrs-toggle">
           <div>
             <span>上行心率信号开关（心率带 / 运动手表广播）</span>
-            <small>开启后自动连接选定的 BLE 心率源（<code>0x180D / 0x2A37</code>），支持无骑行台在线独立工作。输出通道请在「下行管理 → 心率转发」中自由勾选 ① 独立广播 / ② 嵌入骑行台信号。</small>
+            <small>开启后自动连接选定的 BLE 心率源（<code>0x180D / 0x2A37</code>），开关状态与最近 3 个连接过的心率源自动保存到板卡 Flash，按最近时间顺序回连。</small>
           </div>
           <input id="chkExposeHrs" type="checkbox">
         </label>
@@ -416,6 +416,10 @@
               <div><span>仅显示标准心率广播设备 (0x180D)</span><small>隐藏不含心率服务的无关蓝牙设备</small></div>
               <input id="chkScanHrsOnly" type="checkbox" checked>
             </label>
+            <div class="field">
+              <label>最近连接的心率源（按最近顺序，最多 3 个，自动保存）</label>
+              <div id="hrRecentList" class="btn-row"></div>
+            </div>
             <div id="hrScanList" class="scan-list"></div>
           </div>
         </div>

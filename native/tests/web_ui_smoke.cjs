@@ -29,7 +29,7 @@ class MockEl {
     this.checked = false;
     this.disabled = false;
     this.textContent = '';
-    this.innerHTML = '';
+    this._innerHTML = '';
     this.className = '';
     this.classList = new MockClassList();
     this.style = {};
@@ -39,6 +39,8 @@ class MockEl {
     this.width = 0;
     this.height = 0;
   }
+  get innerHTML() { return this._innerHTML; }
+  set innerHTML(v) { this._innerHTML = v; if (v === '') this.children = []; }
   get childElementCount() { return this.children.length; }
   get firstChild() { return this.children[0] || { textContent: '' }; }
   get lastChild() { return this.children[this.children.length - 1] || { textContent: '' }; }
@@ -368,7 +370,12 @@ vm.runInNewContext(jsSrc, sandbox);
   decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
   assert.strictEqual(decodedCfg.simMode, 2);
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3+Ch2, Status page, HR relay auto-link, offline->synth, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
+  // 11. v3.9.3 Recent 3 HR history log parsing & UI rendering
+  emitNotify('f0debc9a-7856-3412-7856-341278560004', new TextEncoder().encode('HR HIST Forerunner|Polar-H10|Magene-H64'));
+  assert.strictEqual(byId.get('hrRecentList').childElementCount, 3);
+  assert(byId.get('hrRecentList').children[0].textContent.includes('Forerunner'));
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3+Ch2, Status page, HR relay auto-link, MRU HR history, offline->synth, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);
