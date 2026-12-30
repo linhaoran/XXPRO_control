@@ -9,11 +9,12 @@
 
 #define ADMIN_PROTO_VER 1
 #define ADMIN_STATE_LEN 76
-#define ADMIN_CONFIG_LEN 100
+#define ADMIN_CONFIG_LEN 124
 #define ADMIN_FW_MINOR 8
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 #define HR_NAME_MAX 24
+#define EP0_NAME_MAX 24
 
 #define ADV_SVC_FTMS 0x01u
 #define ADV_SVC_HRS  0x02u
@@ -69,6 +70,7 @@ typedef struct {
     char trainer_name[TRAINER_NAME_MAX];
     char ctrl_name[CTRL_NAME_MAX];
     char hr_name[HR_NAME_MAX];
+    char ep0_name[EP0_NAME_MAX];
 } xxpro_config_t;
 
 typedef struct {

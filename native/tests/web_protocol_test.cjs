@@ -58,10 +58,15 @@ const custom = {
   speedScalePct: 108,
   trainerName: 'Think XX01-9999999',
   ctrlName: 'XXPRO-CUSTOM-1',
-  hrName: 'XOSS-X2PRO*'
+  hrName: 'XOSS-X2PRO*',
+  ep0Name: 'XXPRO-GARMIN'
 };
 const cBytes = app.encodeConfig(custom);
 assert.deepStrictEqual(app.decodeConfig(new DataView(cBytes.buffer)), custom);
+// Backward compatibility: 100B v3.8.0-3.8.2 config decodes with empty ep0Name (follow upstream)
+const old100 = app.decodeConfig(new DataView(cBytes.buffer.slice(0, 100)));
+assert.strictEqual(old100.hrName, 'XOSS-X2PRO*');
+assert.strictEqual(old100.ep0Name, '');
 // Wrong protocol version rejected
 cBytes[0] = 99;
 assert.strictEqual(app.decodeConfig(new DataView(cBytes.buffer)), null);
@@ -297,7 +302,7 @@ assert.strictEqual(app.crc32(new TextEncoder().encode('123456789')), 0xCBF43926)
   await assert.rejects(p2, /boom/);
   assert.strictEqual(await p3, 'ok3');
   assert.deepStrictEqual(order, ['1-start', '1-end', '2-start', '3-start', '3-end']);
-  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B/72B/76B state, 100B config, HR scan/bridge, Flash log B1, RSSI, CSV, GATT queue)');
+  console.log('PASS: web_protocol_test.cjs (C/JS alignment, 64B/68B/72B/76B state, 124B config + 100B compat, EP0 custom name, HR scan/bridge, Flash log B1, RSSI, CSV, GATT queue)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

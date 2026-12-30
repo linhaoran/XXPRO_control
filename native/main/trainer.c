@@ -161,7 +161,7 @@ static void found(const ble_addr_t *a, int8_t rssi, const uint8_t *raw, size_t n
         if (rc) { ESP_LOGW(TAG, "connect %d", rc); trainer_reset(); }
         return;
     }
-    bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining();
+    bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining();
     if (want_hr && trainer_name_match(raw, n, cfg.hr_name)) {
         char hr_nm[HR_NAME_MAX];
         adv_extract_info(raw, n, hr_nm, sizeof(hr_nm), NULL);
@@ -248,7 +248,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
 
 void trainer_scan(void) {
     bool want_trainer = (link_id == NO_LINK);
-    bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining();
+    bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining();
     if (scanning || disc_mode || connecting || hr_client_connecting() || (!want_trainer && !want_hr)) return;
     struct ble_gap_disc_params p = { .itvl = 96, .window = 72, .passive = 0, .filter_duplicates = 0 };
     scanning = true;
@@ -288,7 +288,7 @@ void trainer_tick(void) {
             trainer_close();
             return;
         }
-        bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining();
+        bool want_hr = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining();
         if (want_hr && now >= hr_scan_next && !scanning && !disc_mode) {
             hr_scan_next = now + 2500;
             trainer_scan();

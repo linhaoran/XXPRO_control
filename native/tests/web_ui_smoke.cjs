@@ -265,7 +265,61 @@ vm.runInNewContext(jsSrc, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.deepStrictEqual(writtenCmds[7], [0x08]);
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, Flash log dump, CMD 0x06/0x07/0x08/0x11/0x1F/0x20/0x21/0x22, SCAN, HUD, Zones, TSS)');
+  // 7. Upstream HR scan/select & Downstream HR simulation mutual exclusion
+  byId.get('btnScanHr').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepStrictEqual(writtenCmds[8], [0x07]);
+  emitNotify('f0debc9a-7856-3412-7856-341278560004', new TextEncoder().encode('SCAN -58 2 XOSS-X2PRO'));
+  assert.strictEqual(byId.get('hrScanList').childElementCount, 1);
+  // Click the select button inside the rendered HR scan item
+  byId.get('hrScanList').children[0].children[1].click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('inHrName').value, 'XOSS-X2PRO');
+  assert.strictEqual(byId.get('chkExposeHrs').checked, true);
+  assert.strictEqual(byId.get('chkSimHrEnable').checked, false);
+  let decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual((decodedCfg.sysFlags & 0x08) !== 0, true);
+  assert.strictEqual(decodedCfg.synthHrBpm, 0);
+  assert.strictEqual(decodedCfg.hrName, 'XOSS-X2PRO');
+
+  // Turning on HR simulation automatically turns off upstream HR connection
+  byId.get('chkSimHrEnable').checked = true;
+  byId.get('chkSimHrEnable').dispatch('change');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('chkExposeHrs').checked, false);
+  assert.strictEqual(byId.get('inSynthHr').disabled, false);
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual((decodedCfg.sysFlags & 0x08), 0);
+  assert(decodedCfg.synthHrBpm >= 50);
+
+  // Turning on upstream HR connection automatically turns off HR simulation
+  byId.get('chkExposeHrs').checked = true;
+  byId.get('chkExposeHrs').dispatch('change');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('chkSimHrEnable').checked, false);
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual((decodedCfg.sysFlags & 0x08) !== 0, true);
+  assert.strictEqual(decodedCfg.synthHrBpm, 0);
+
+  // 8. EP0 custom broadcast name (default empty = follow upstream)
+  assert.strictEqual(byId.get('inEp0Name').value, '');
+  assert(byId.get('ep0EffName').textContent.includes('Think XX01-1004014'));
+  byId.get('inEp0Name').value = 'XXPRO-GARMIN';
+  byId.get('inEp0Name').dispatch('input');
+  assert.strictEqual(byId.get('ep0EffName').textContent, 'XXPRO-GARMIN');
+  byId.get('btnApplyDown').click();
+  await new Promise((r) => setTimeout(r, 30));
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual(decodedCfg.ep0Name, 'XXPRO-GARMIN');
+  byId.get('inEp0Name').value = '';
+  byId.get('inEp0Name').dispatch('input');
+  assert(byId.get('ep0EffName').textContent.includes('Think XX01-1004014'));
+  byId.get('btnApplyDown').click();
+  await new Promise((r) => setTimeout(r, 30));
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual(decodedCfg.ep0Name, '');
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 72B state, Flash log dump, CMD 0x06/0x07/0x08/0x11/0x1F/0x20/0x21/0x22, SCAN, HR mutual exclusion, EP0 custom name, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

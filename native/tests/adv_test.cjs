@@ -48,9 +48,20 @@ ${body}
   (void)response_len;
   assert(adv_len == sizeof x && !memcmp(x, adv, sizeof x));
 }
+static void check_ep0_custom_name(void) {
+  xxpro_config_t cfg;
+  config_defaults(&cfg);
+  memcpy(cfg.ep0_name, "XXPRO-GARMIN", 13);
+  unsigned i = 0;
+${body}
+  uint8_t x[] = {${bytes('02010607032618161818180d09585850524f2d4741524d494e')}};
+  uint8_t y[] = {${bytes('11079ecadc240ee5a9e093f3a3b5c1fe406e06162618012000')}};
+  assert(adv_len == sizeof x && response_len == sizeof y && !memcmp(x, adv, sizeof x) && !memcmp(y, response, sizeof y));
+}
 int main(void) {
   check_all(0);
   check_all(1);
   check_wildcard_fallback();
+  check_ep0_custom_name();
   return 0;
 }`);

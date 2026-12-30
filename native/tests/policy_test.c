@@ -104,14 +104,20 @@ int main(void) {
     assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 8);
     assert(pkt[0] == 0x44 && pkt[1] == 0x00 && s_out.watts == 200);
 
-    // Scale 120% + 10W offset + HR 145 (gated by SYS_FLAG_EXPOSE_HRS)
+    // Scale 120% + 10W offset + independent sim HR 145 (works even when SYS_FLAG_EXPOSE_HRS=0)
     cfg.sim.mode = SIM_SCALE;
     cfg.sim.power_scale_pct = 120;
     cfg.sim.power_offset_w = 10;
     cfg.sim.synth_hr_bpm = 145;
     cfg.sim.flags = 0; // keep scaled speed
-    assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 8);
-    assert(s_out.watts == 250 && s_out.hr_bpm == 0);
+    cfg.sim.scope = 0x02; // CONTROL only
+    assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 9);
+    assert(pkt[0] == 0x44 && pkt[1] == 0x02 && pkt[8] == 145);
+    assert(s_out.watts == 250 && s_out.hr_bpm == 145);
+    // Out-of-scope endpoint with EXPOSE_HRS=0 outputs 8 bytes (hr_bpm=0)
+    assert(transform_bike_data(&cfg, VIEW, &raw, 0, &s_out, pkt) == 8);
+    assert(pkt[1] == 0x00 && s_out.hr_bpm == 0);
+    cfg.sim.scope = 0x03;
     cfg.sys_flags |= SYS_FLAG_EXPOSE_HRS;
     assert(transform_bike_data(&cfg, CONTROL, &raw, 0, &s_out, pkt) == 9);
     assert(pkt[0] == 0x44 && pkt[1] == 0x02 && pkt[8] == 145);
@@ -296,23 +302,39 @@ int main(void) {
     assert(pack_csc_measurement(&csc, 0, 0, 1000, csc_pkt) == 11);
     assert(csc.wheel_revs == 9 && csc.crank_revs == 3);
 
-    // 13. v3.8 sys_flags, hr_name round-trip & 50-220 bpm sim HR clamping
+    // 13. v3.8.2 sys_flags, hr_name round-trip, 50-220 sim HR clamping & mutual exclusion
     config_defaults(&cfg);
     assert((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) == 0);
     assert((cfg.sys_flags & SYS_FLAG_EP0_DISABLE) == 0);
     assert((cfg.sys_flags & SYS_FLAG_EP1_DISABLE) == 0);
     cfg.sys_flags = 0xFF;
-    cfg.sim.synth_hr_bpm = 30; // clamps to 50
+    cfg.sim.synth_hr_bpm = 30; // clamps to 50 and clears SYS_FLAG_EXPOSE_HRS (0x08)
     memcpy(cfg.hr_name, "XOSS-X2PRO", 11);
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
-    assert(dec.sys_flags == 0x3F);
+    assert(dec.sys_flags == 0x37);
     assert(dec.sim.synth_hr_bpm == 50);
     assert(strcmp(dec.hr_name, "XOSS-X2PRO") == 0);
-    cfg.sim.synth_hr_bpm = 240; // clamps to 220
+    cfg.sys_flags = 0xFF;
+    cfg.sim.synth_hr_bpm = 240; // clamps to 220 and clears SYS_FLAG_EXPOSE_HRS
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
+    assert(dec.sys_flags == 0x37);
     assert(dec.sim.synth_hr_bpm == 220);
+    cfg.sys_flags = 0xFF;
+    cfg.sim.synth_hr_bpm = 0; // simulation off preserves SYS_FLAG_EXPOSE_HRS
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(dec.sys_flags == 0x3F);
+    assert(dec.sim.synth_hr_bpm == 0);
+
+    // 14. v3.8.3 EP0 custom broadcast name (default empty = follow upstream)
+    config_defaults(&cfg);
+    assert(cfg.ep0_name[0] == '\0');
+    memcpy(cfg.ep0_name, "XXPRO-GARMIN", 13);
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(strcmp(dec.ep0_name, "XXPRO-GARMIN") == 0);
 
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);

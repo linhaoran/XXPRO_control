@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.8.1)
+/* XX PRO Web Bluetooth PWA Console (v3.8.3)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -12,7 +12,7 @@ const ADMIN_LOG_UUID   = 'f0debc9a-7856-3412-7856-341278560004';
 const PROTO_VER = 1;
 const STATE_MIN_LEN = 64;
 const STATE_LEN = 76;
-const CFG_LEN = 100;
+const CFG_LEN = 124;
 
 const SYS_FLAG_AUTO_RECONNECT = 0x01;
 const SYS_FLAG_MERGE_DUPS     = 0x02;
@@ -140,12 +140,13 @@ function defaultConfig() {
     speedScalePct: 100,
     trainerName: 'Think XX01-1004014',
     ctrlName: 'XXPRO-CTRL',
-    hrName: ''
+    hrName: '',
+    ep0Name: ''
   };
 }
 
 function decodeConfig(dv) {
-  if (dv.byteLength < CFG_LEN || dv.getUint8(0) !== PROTO_VER) return null;
+  if (dv.byteLength < 76 || dv.getUint8(0) !== PROTO_VER) return null;
   const u8 = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
   return {
     ctrlMode: dv.getUint8(1),
@@ -169,7 +170,8 @@ function decodeConfig(dv) {
     speedScalePct: dv.getUint16(28, true),
     trainerName: decodeFixedStr(u8, 30, 24),
     ctrlName: decodeFixedStr(u8, 54, 20),
-    hrName: dv.byteLength >= 100 ? decodeFixedStr(u8, 76, 24) : ''
+    hrName: dv.byteLength >= 100 ? decodeFixedStr(u8, 76, 24) : '',
+    ep0Name: dv.byteLength >= 124 ? decodeFixedStr(u8, 100, 24) : ''
   };
 }
 
@@ -200,6 +202,7 @@ function encodeConfig(c) {
   encodeFixedStr(u8, 30, 24, c.trainerName);
   encodeFixedStr(u8, 54, 20, c.ctrlName);
   encodeFixedStr(u8, 76, 24, c.hrName || '');
+  encodeFixedStr(u8, 100, 24, c.ep0Name || '');
   return u8;
 }
 
@@ -880,12 +883,19 @@ if (typeof document !== 'undefined') {
     const hrsOn = $('chkExposeHrs') ? $('chkExposeHrs').checked : false;
     const simOn = $('chkSimHrEnable') ? $('chkSimHrEnable').checked : false;
     const body = $('hrPanelBody');
-    if (body) body.style.display = hrsOn ? 'block' : 'none';
-    if ($('inSynthHr')) $('inSynthHr').disabled = !hrsOn || !simOn;
-    if ($('lblSynthHr')) {
-      $('lblSynthHr').textContent = (hrsOn && simOn) ? `${$('inSynthHr').value} bpm` : '关闭';
+    if (body) {
+      body.style.display = 'block';
+      body.style.opacity = hrsOn ? '1' : '0.68';
     }
-    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已开启 (FTMS)' : '已关闭';
+    if ($('inSynthHr')) $('inSynthHr').disabled = !simOn;
+    if ($('lblSynthHr')) {
+      $('lblSynthHr').textContent = simOn ? `${$('inSynthHr').value} bpm` : '关闭';
+    }
+    if ($('stHrsCfg')) {
+      if (simOn) $('stHrsCfg').textContent = `模拟中 (${$('inSynthHr').value} bpm)`;
+      else if (hrsOn) $('stHrsCfg').textContent = '上行心率 (FTMS)';
+      else $('stHrsCfg').textContent = '已关闭';
+    }
   }
 
   function renderQaList() {
@@ -975,11 +985,11 @@ if (typeof document !== 'undefined') {
     {
       id: 'builtin-desk',
       name: '桌面无真机联调（180W / 88rpm / 142bpm）',
-      desc: '纯模拟 + 无真机离线广播 + 心率服务 + 自然波动',
+      desc: '纯模拟 + 无真机离线广播 + 心率模拟 + 自然波动',
       builtin: true,
       patch: {
         ctrlMode: 0, simMode: 2, simScope: 3,
-        sysFlags: SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_EXPOSE_HRS,
+        sysFlags: SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS,
         simFlags: SIM_FLAG_JITTER | SIM_FLAG_AUTO_SPEED | SIM_FLAG_OFFLINE_ALLOW,
         synthPowerW: 180, synthCadenceRpm: 88, synthHrBpm: 142
       }
@@ -1235,9 +1245,14 @@ if (typeof document !== 'undefined') {
     $('stClients').textContent = `${clients} 个骑行 App + 控制台`;
     $('stEp0').textContent = ep0Off ? '已停用' : (st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接');
     $('stEp1').textContent = ep1Off ? '已停用' : (st.ep1Conn ? (st.ep1Sub ? '已订阅数据' : '已连接') : '未连接');
-    if ($('stHrsCfg')) $('stHrsCfg').textContent = hrsOn ? '已开启 (FTMS)' : '已关闭';
+    if ($('stHrsCfg')) {
+      if (cfg.synthHrBpm >= 50) $('stHrsCfg').textContent = `模拟中 (${cfg.synthHrBpm} bpm)`;
+      else if (hrsOn) $('stHrsCfg').textContent = '上行心率 (FTMS)';
+      else $('stHrsCfg').textContent = '已关闭';
+    }
     if ($('stHrStrap')) {
-      if (!hrsOn) $('stHrStrap').textContent = '未启用';
+      if (cfg.synthHrBpm >= 50) $('stHrStrap').textContent = '已关闭 (模拟中)';
+      else if (!hrsOn) $('stHrStrap').textContent = '未启用';
       else if (st.hrLive) $('stHrStrap').textContent = `${st.rawHrBpm || '—'} bpm (${st.hrRssi > -120 ? st.hrRssi + 'dBm' : '在线'})`;
       else if (st.hrJoining) $('stHrStrap').textContent = '连接中...';
       else $('stHrStrap').textContent = cfg.hrName ? '搜索中' : '未选定';
@@ -1320,11 +1335,8 @@ if (typeof document !== 'undefined') {
     $('chkExposeHrs').checked = !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS);
     $('chkEp0Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
     $('chkEp1Enable').checked = !(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
-    if ($('stHrsCfg')) $('stHrsCfg').textContent = (cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) ? '已暴露' : '已隐藏';
-    if ($('ep0EffName')) {
-      const hasWc = cfg.trainerName.includes('*') || cfg.trainerName.includes('?');
-      $('ep0EffName').textContent = hasWc ? `自动镜像 (${cfg.trainerName})` : cfg.trainerName;
-    }
+    if ($('inEp0Name')) $('inEp0Name').value = cfg.ep0Name || '';
+    updateEp0EffName();
 
     $('chkScope0').checked = !!(cfg.simScope & 0x01);
     $('chkScope1').checked = !!(cfg.simScope & 0x02);
@@ -1360,6 +1372,7 @@ if (typeof document !== 'undefined') {
     $('inCtrlName').value = cfg.ctrlName;
     $('inLed').value = cfg.ledLevel;
     $('lblLed').textContent = cfg.ledLevel === 0 ? '0 (关闭)' : String(cfg.ledLevel);
+    updateEp0EffName();
 
     $('cardSynth').style.opacity = cfg.simMode === 2 ? '1' : '0.78';
     $('cardScale').style.opacity = cfg.simMode === 1 ? '1' : '0.78';
@@ -1371,11 +1384,13 @@ if (typeof document !== 'undefined') {
     cfg.gradeLimit = Number($('inGradeLim').value);
     cfg.limitAction = Number($('inLimitAction').value);
     cfg.staleTimeoutMs = Number($('inStaleMs').value);
+    const simHrOn = $('chkSimHrEnable').checked;
+    const hrsOn = !simHrOn && $('chkExposeHrs').checked;
     cfg.sysFlags =
       ($('chkAutoReconn').checked ? SYS_FLAG_AUTO_RECONNECT : 0) |
       ($('chkMergeDups').checked ? SYS_FLAG_MERGE_DUPS : 0) |
       ($('chkPersistSim').checked ? SYS_FLAG_PERSIST_SIM : 0) |
-      ($('chkExposeHrs').checked ? SYS_FLAG_EXPOSE_HRS : 0) |
+      (hrsOn ? SYS_FLAG_EXPOSE_HRS : 0) |
       ($('chkEp0Enable').checked ? 0 : SYS_FLAG_EP0_DISABLE) |
       ($('chkEp1Enable').checked ? 0 : SYS_FLAG_EP1_DISABLE);
 
@@ -1383,9 +1398,7 @@ if (typeof document !== 'undefined') {
     cfg.synthPowerW = Number($('inSynthW').value);
     cfg.synthCadenceRpm = Number($('inSynthCad').value);
     cfg.synthSpeed100 = Number($('inSynthSpd').value);
-    const hrsOn = $('chkExposeHrs').checked;
-    const simHrOn = $('chkSimHrEnable').checked;
-    cfg.synthHrBpm = (hrsOn && simHrOn) ? Math.min(220, Math.max(50, Number($('inSynthHr').value))) : 0;
+    cfg.synthHrBpm = simHrOn ? Math.min(220, Math.max(50, Number($('inSynthHr').value))) : 0;
     cfg.hrName = $('inHrName').value.trim().slice(0, 23);
     cfg.powerSmoothS = Number($('inSmoothS').value);
     cfg.simFlags =
@@ -1401,7 +1414,21 @@ if (typeof document !== 'undefined') {
 
     cfg.trainerName = $('inTrainerName').value.trim() || 'Think XX01-1004014';
     cfg.ctrlName = $('inCtrlName').value.trim() || 'XXPRO-CTRL';
+    cfg.ep0Name = $('inEp0Name') ? $('inEp0Name').value.trim().slice(0, 22) : '';
     cfg.ledLevel = Number($('inLed').value);
+  }
+
+  function updateEp0EffName() {
+    const el = $('ep0EffName');
+    if (!el) return;
+    const customName = $('inEp0Name') ? $('inEp0Name').value.trim().slice(0, 22) : (cfg.ep0Name || '');
+    if (customName) {
+      el.textContent = customName;
+      return;
+    }
+    const trainerVal = ($('inTrainerName') && $('inTrainerName').value.trim()) || cfg.trainerName || 'Think XX01-1004014';
+    const hasWc = trainerVal.includes('*') || trainerVal.includes('?');
+    el.textContent = hasWc ? `自动镜像 (${trainerVal})` : `${trainerVal} (同上行)`;
   }
 
   function refreshConfigFromDevice() {
@@ -1824,7 +1851,9 @@ if (typeof document !== 'undefined') {
       const rawW = Math.max(0, Math.round(baseW + Math.sin(demoState.uptimeS / 4) * 14));
       const rawCad = 86 + Math.round(Math.cos(demoState.uptimeS / 5) * 3);
       const rawSpd = Math.round(2850 + rawW * 2.5);
-      let outW = rawW, outCad = rawCad, outSpd = rawSpd, outHr = cfg.synthHrBpm;
+      const simHrOn = cfg.synthHrBpm >= 50;
+      const strapOn = !simHrOn && !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) && !!cfg.hrName;
+      let outW = rawW, outCad = rawCad, outSpd = rawSpd, outHr = simHrOn ? cfg.synthHrBpm : (strapOn ? 142 : 0);
       if (cfg.simMode === 1) {
         outW = Math.max(0, Math.round(rawW * cfg.powerScalePct / 100 + cfg.powerOffsetW));
         outCad = Math.round(rawCad * cfg.cadenceScalePct / 100);
@@ -1853,8 +1882,8 @@ if (typeof document !== 'undefined') {
         trainerRssi: -58 + Math.round(Math.sin(demoState.uptimeS / 3) * 3),
         ep0Rssi: -62, ep1Rssi: -64, fwMinor: 8,
         lastCtrlRttMs: demoState.lastCtrlRttMs, resetReason: 1, btnEvents: demoState.btnEvents,
-        hrLive: !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) && !!cfg.hrName,
-        hrJoining: false, hrRssi: -58, rawHrBpm: (cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) && cfg.hrName ? 142 : 0
+        hrLive: strapOn,
+        hrJoining: false, hrRssi: strapOn ? -58 : -127, rawHrBpm: strapOn ? 142 : 0
       });
     }, 500);
     startHeartbeat();
@@ -2071,16 +2100,39 @@ if (typeof document !== 'undefined') {
   $('inSynthCad').addEventListener('input', (e) => $('lblSynthCad').textContent = `${e.target.value} rpm`);
   $('inSynthSpd').addEventListener('input', (e) => $('lblSynthSpd').textContent = `${(e.target.value / 100).toFixed(1)} km/h`);
   $('inSynthHr').addEventListener('input', updateHrUiState);
-  $('chkExposeHrs').addEventListener('change', updateHrUiState);
-  $('chkSimHrEnable').addEventListener('change', updateHrUiState);
+  $('chkExposeHrs').addEventListener('change', () => {
+    const turningOn = $('chkExposeHrs').checked;
+    const closedSim = turningOn && $('chkSimHrEnable').checked;
+    if (closedSim) $('chkSimHrEnable').checked = false;
+    updateHrUiState();
+    if (chars.cfg || demoMode) {
+      writeConfig(true);
+      if (closedSim) toast('已开启上行心率连接，自动关闭下行心率模拟');
+    } else if (closedSim) {
+      toast('已自动关闭下行心率模拟');
+    }
+  });
+  $('chkSimHrEnable').addEventListener('change', () => {
+    const turningOn = $('chkSimHrEnable').checked;
+    const closedUp = turningOn && $('chkExposeHrs').checked;
+    if (closedUp) $('chkExposeHrs').checked = false;
+    updateHrUiState();
+    if (chars.cfg || demoMode) {
+      writeConfig(true);
+      if (closedUp) toast('已开启心率模拟，自动关闭上行心率连接');
+    } else if (closedUp) {
+      toast('已自动关闭上行心率连接');
+    }
+  });
   $('inHrScanFilter').addEventListener('input', renderHrScanList);
   $('chkScanHrsOnly').addEventListener('change', renderHrScanList);
   $('btnScanHr').addEventListener('click', () => {
     scannedDevices.length = 0;
     renderScanList();
-    sendCmd([0x07], '正在扫描附近心率带 (5秒)...');
+    sendCmd([0x07], '正在扫描附近心率广播 (5秒)...');
   });
   $('btnApplyHr').addEventListener('click', () => writeConfig());
+  $('btnApplySimHr').addEventListener('click', () => writeConfig());
   $('inSmoothS').addEventListener('input', (e) => $('lblSmoothS').textContent = Number(e.target.value) > 0 ? `${e.target.value} 秒平滑` : '0 秒 (关闭)');
   $('inScaleW').addEventListener('input', (e) => $('lblScaleW').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
   $('inOffW').addEventListener('input', (e) => $('lblOffW').textContent = `${Number(e.target.value) >= 0 ? '+' : ''}${e.target.value} W`);
@@ -2102,11 +2154,8 @@ if (typeof document !== 'undefined') {
   $('btnApplyDev').addEventListener('click', () => writeConfig());
   $('inScanFilter').addEventListener('input', renderScanList);
   $('chkScanFtmsOnly').addEventListener('change', renderScanList);
-  $('inTrainerName').addEventListener('input', (e) => {
-    const v = e.target.value.trim() || 'Think XX01-1004014';
-    const hasWc = v.includes('*') || v.includes('?');
-    if ($('ep0EffName')) $('ep0EffName').textContent = hasWc ? `自动镜像 (${v})` : v;
-  });
+  $('inTrainerName').addEventListener('input', updateEp0EffName);
+  $('inEp0Name').addEventListener('input', updateEp0EffName);
   $('btnSaveNvsPolicy').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
   $('btnSaveNvs').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
   $('btnResetEps').addEventListener('click', () => sendCmd([0x04], '已断开下游 App 以刷新权限'));
@@ -2151,7 +2200,7 @@ if (typeof document !== 'undefined') {
       $('inSynthCad').value = btn.dataset.c;
       const hv = Number(btn.dataset.h);
       if (hv >= 50) {
-        $('chkExposeHrs').checked = true;
+        $('chkExposeHrs').checked = false;
         $('chkSimHrEnable').checked = true;
         $('inSynthHr').value = Math.min(220, hv);
       }

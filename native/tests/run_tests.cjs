@@ -85,9 +85,11 @@ function prepControlForConstexpr() {
     .replace(/memcpy\(out \+ 30,\s*c->trainer_name,\s*TRAINER_NAME_MAX\)/g, 'c_memcpy_uc(out + 30, c->trainer_name, TRAINER_NAME_MAX)')
     .replace(/memcpy\(out \+ 54,\s*c->ctrl_name,\s*CTRL_NAME_MAX\)/g, 'c_memcpy_uc(out + 54, c->ctrl_name, CTRL_NAME_MAX)')
     .replace(/memcpy\(out \+ 76,\s*c->hr_name,\s*HR_NAME_MAX\)/g, 'c_memcpy_uc(out + 76, c->hr_name, HR_NAME_MAX)')
+    .replace(/memcpy\(out \+ 100,\s*c->ep0_name,\s*EP0_NAME_MAX\)/g, 'c_memcpy_uc(out + 100, c->ep0_name, EP0_NAME_MAX)')
     .replace(/memcpy\(out->trainer_name,\s*in \+ 30,\s*TRAINER_NAME_MAX\)/g, 'c_memcpy_cu(out->trainer_name, in + 30, TRAINER_NAME_MAX)')
     .replace(/memcpy\(out->ctrl_name,\s*in \+ 54,\s*CTRL_NAME_MAX\)/g, 'c_memcpy_cu(out->ctrl_name, in + 54, CTRL_NAME_MAX)')
     .replace(/memcpy\(out->hr_name,\s*in \+ 76,\s*HR_NAME_MAX\)/g, 'c_memcpy_cu(out->hr_name, in + 76, HR_NAME_MAX)')
+    .replace(/memcpy\(out->ep0_name,\s*in \+ 100,\s*EP0_NAME_MAX\)/g, 'c_memcpy_cu(out->ep0_name, in + 100, EP0_NAME_MAX)')
     .replace(/memcpy\(out,\s*in,\s*n\)/g, 'c_memcpy_u8(out, in, n)')
     .replace(/\bstrlen\(/g, 'c_strlen(')
     .replace(/\bstrcmp\(/g, 'c_strcmp(');
@@ -151,6 +153,7 @@ try {
       .replace('int main(void)', 'constexpr int run_policy_test(void)')
       .replace(/assert\(([^;]+)\);/g, 'if (!($1)) return __LINE__;')
       .replace(/memcpy\(cfg\.hr_name,\s*"XOSS-X2PRO",\s*11\)/g, 'c_memcpy_ch(cfg.hr_name, "XOSS-X2PRO", 11)')
+      .replace(/memcpy\(cfg\.ep0_name,\s*"XXPRO-GARMIN",\s*13\)/g, 'c_memcpy_ch(cfg.ep0_name, "XXPRO-GARMIN", 13)')
       .replace(/puts\([^;]+\);/g, '')
       .replace(/\bstrcmp\(/g, 'c_strcmp(');
     const policyPath = path.join(tmpDir, 'policy_test.cpp');
@@ -165,18 +168,21 @@ try {
       .replace(/static const /g, 'static constexpr ')
       .replace('static void check_all(int hr_on)', 'constexpr int check_all(int hr_on)')
       .replace('static void check_wildcard_fallback(void)', 'constexpr int check_wildcard_fallback(void)')
+      .replace('static void check_ep0_custom_name(void)', 'constexpr int check_ep0_custom_name(void)')
       .replace('int main(void)', 'constexpr int run_adv_test(void)')
       .replace(/assert\(([^;]+)\);/g, 'if (!($1)) return __LINE__;')
       .replace(/memcpy\(adv,\s*admin_adv,\s*sizeof\(admin_adv\)\)/g, 'c_memcpy_u8(adv, admin_adv, sizeof(admin_adv))')
       .replace(/memcpy\(adv,\s*base_adv,\s*9\)/g, 'c_memcpy_u8(adv, base_adv, 9)')
       .replace(/memcpy\(adv \+ 9,\s*name,\s*len\)/g, 'c_memcpy_uc(adv + 9, name, len)')
       .replace(/memcpy\(cfg\.trainer_name,\s*"Think\*",\s*7\)/g, 'c_memcpy_ch(cfg.trainer_name, "Think*", 7)')
+      .replace(/memcpy\(cfg\.ep0_name,\s*"XXPRO-GARMIN",\s*13\)/g, 'c_memcpy_ch(cfg.ep0_name, "XXPRO-GARMIN", 13)')
       .replace(/memmove\(/g, 'c_memmove_u8(')
       .replace(/memcmp\(response \+ 2,\s*"XXPRO-CFG",\s*9\)/g, 'c_memcmp_uc(response + 2, "XXPRO-CFG", 9)')
       .replace(/memcmp\(/g, 'c_memcmp_u8(')
       .replace(/\bstrlen\(/g, 'c_strlen(')
-      .replace(/  check_all\(0\);\r?\n  check_all\(1\);\r?\n  check_wildcard_fallback\(\);/, '  int r = check_all(0); if (r) return r; r = check_all(1); if (r) return r; r = check_wildcard_fallback(); if (r) return r;')
+      .replace(/  check_all\(0\);\r?\n  check_all\(1\);\r?\n  check_wildcard_fallback\(\);\r?\n  check_ep0_custom_name\(\);/, '  int r = check_all(0); if (r) return r; r = check_all(1); if (r) return r; r = check_wildcard_fallback(); if (r) return r; r = check_ep0_custom_name(); if (r) return r;')
       .replace(/\r?\n\}\r?\nconstexpr int check_wildcard_fallback/, '\n  return 0;\n}\nconstexpr int check_wildcard_fallback')
+      .replace(/\r?\n\}\r?\nconstexpr int check_ep0_custom_name/, '\n  return 0;\n}\nconstexpr int check_ep0_custom_name')
       .replace(/\r?\n\}\r?\nconstexpr int run_adv_test/, '\n  return 0;\n}\nconstexpr int run_adv_test');
     const advPath = path.join(tmpDir, 'adv_test.cpp');
     fs.writeFileSync(advPath, `${ctrlBase}\n${advCpp}\nstatic_assert(run_adv_test() == 0);\n`);

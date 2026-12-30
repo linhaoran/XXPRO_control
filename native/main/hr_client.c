@@ -165,7 +165,7 @@ int hr_client_connect(const ble_addr_t *addr, const char *name) {
 }
 
 void hr_client_tick(void) {
-    bool want = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0];
+    bool want = (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50;
     if (!want) {
         if (link_id != NO_LINK || connecting) hr_client_close();
         return;

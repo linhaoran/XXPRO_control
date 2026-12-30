@@ -64,6 +64,7 @@ void config_sanitize(xxpro_config_t *c) {
     c->sim.synth_speed_100 = (uint16_t)clamp_int(c->sim.synth_speed_100, 0, 10000);
     if (c->sim.synth_hr_bpm > 220) c->sim.synth_hr_bpm = 220;
     if (c->sim.synth_hr_bpm > 0 && c->sim.synth_hr_bpm < 50) c->sim.synth_hr_bpm = 50;
+    if (c->sim.synth_hr_bpm >= 50) c->sys_flags &= (uint8_t)~SYS_FLAG_EXPOSE_HRS;
     if (c->sim.power_smooth_s > 10) c->sim.power_smooth_s = 10;
     c->sim.power_scale_pct = (uint16_t)clamp_int(c->sim.power_scale_pct, 25, 300);
     c->sim.power_offset_w = (int16_t)clamp_int(c->sim.power_offset_w, -200, 200);
@@ -79,6 +80,14 @@ void config_sanitize(xxpro_config_t *c) {
         hn++;
     }
     c->hr_name[hn] = '\0';
+    c->ep0_name[EP0_NAME_MAX - 1] = '\0';
+    size_t en = 0;
+    while (en < EP0_NAME_MAX - 1 && c->ep0_name[en]) {
+        unsigned char ch = (unsigned char)c->ep0_name[en];
+        if (ch < 32 || ch > 126) break;
+        en++;
+    }
+    c->ep0_name[en] = '\0';
 }
 
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
@@ -106,6 +115,7 @@ void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
     memcpy(out + 30, c->trainer_name, TRAINER_NAME_MAX);
     memcpy(out + 54, c->ctrl_name, CTRL_NAME_MAX);
     memcpy(out + 76, c->hr_name, HR_NAME_MAX);
+    memcpy(out + 100, c->ep0_name, EP0_NAME_MAX);
 }
 
 bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
@@ -133,6 +143,7 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
     memcpy(out->trainer_name, in + 30, TRAINER_NAME_MAX);
     memcpy(out->ctrl_name, in + 54, CTRL_NAME_MAX);
     memcpy(out->hr_name, in + 76, HR_NAME_MAX);
+    memcpy(out->ep0_name, in + 100, EP0_NAME_MAX);
     config_sanitize(out);
     return true;
 }
@@ -452,10 +463,10 @@ size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
         s.speed100 = (uint16_t)clamp_int(spd, 0, 10000);
     }
 
-    if (!(cfg->sys_flags & SYS_FLAG_EXPOSE_HRS)) {
-        s.hr_bpm = 0;
-    } else if (apply && cfg->sim.synth_hr_bpm >= 50) {
+    if (apply && cfg->sim.synth_hr_bpm >= 50) {
         s.hr_bpm = cfg->sim.synth_hr_bpm;
+    } else if (!(cfg->sys_flags & SYS_FLAG_EXPOSE_HRS)) {
+        s.hr_bpm = 0;
     }
 
     if (out) *out = s;

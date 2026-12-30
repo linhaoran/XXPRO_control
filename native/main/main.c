@@ -175,7 +175,7 @@ static void config_load_nvs(void) {
     uint8_t blob[ADMIN_CONFIG_LEN];
     memset(blob, 0, sizeof(blob));
     size_t sz = sizeof(blob);
-    if (nvs_get_blob(nh, "cfg", blob, &sz) == ESP_OK && (sz == ADMIN_CONFIG_LEN || sz == 76u)) {
+    if (nvs_get_blob(nh, "cfg", blob, &sz) == ESP_OK && (sz == ADMIN_CONFIG_LEN || sz == 100u || sz == 76u)) {
         xxpro_config_t loaded;
         if (config_decode(blob, &loaded)) {
             cfg = loaded;
@@ -387,9 +387,11 @@ static int configure(unsigned i) {
         response_len = sizeof(admin_rsp);
     } else {
         const char *name = (i == 0)
-            ? (name_has_wildcard(cfg.trainer_name)
-                ? (trainer_live_name()[0] ? trainer_live_name() : "XXPRO-VIEW")
-                : cfg.trainer_name)
+            ? (cfg.ep0_name[0]
+                ? cfg.ep0_name
+                : (name_has_wildcard(cfg.trainer_name)
+                    ? (trainer_live_name()[0] ? trainer_live_name() : "XXPRO-VIEW")
+                    : cfg.trainer_name))
             : cfg.ctrl_name;
         size_t len = strlen(name);
         uint8_t base_adv[9] = { 2, 1, 6, 3, 3, 0x26, 0x18, 0, 9 };
@@ -435,7 +437,7 @@ static void advertise(void) {
         if (i < 2 && (!online || !ep_enabled(i))) continue;
         if (ep[i].conn != NO_LINK || !ep[i].configured || ble_gap_ext_adv_active(i)) continue;
         int rc = ble_gap_ext_adv_start(i, 0, 0);
-        const char *nm = i == 0 ? cfg.trainer_name : (i == 1 ? cfg.ctrl_name : "XXPRO-CFG");
+        const char *nm = i == 0 ? (cfg.ep0_name[0] ? cfg.ep0_name : cfg.trainer_name) : (i == 1 ? cfg.ctrl_name : "XXPRO-CFG");
         ESP_LOGI(TAG, "ADV %d %s rc=%d", i, nm, rc);
     }
 }
@@ -562,7 +564,7 @@ static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
 #else
     else if (uuid == 0x2a24) s = "XXPRO";
 #endif
-    else if (uuid == 0x2a26) s = "3.8.1";
+    else if (uuid == 0x2a26) s = "3.8.3";
     if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -793,18 +795,23 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
         }
         if (ctx->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
             unsigned plen = OS_MBUF_PKTLEN(ctx->om);
-            if (plen != ADMIN_CONFIG_LEN && plen != 76u) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            if (plen != ADMIN_CONFIG_LEN && plen != 100u && plen != 76u) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             uint8_t raw[ADMIN_CONFIG_LEN];
             memset(raw, 0, sizeof(raw));
             if (os_mbuf_copydata(ctx->om, 0, plen, raw)) return BLE_ATT_ERR_UNLIKELY;
-            if (plen == 76u) memcpy(raw + 76, cfg.hr_name, HR_NAME_MAX);
+            if (plen == 76u) {
+                memcpy(raw + 76, cfg.hr_name, HR_NAME_MAX);
+                memcpy(raw + 100, cfg.ep0_name, EP0_NAME_MAX);
+            } else if (plen == 100u) {
+                memcpy(raw + 100, cfg.ep0_name, EP0_NAME_MAX);
+            }
             xxpro_config_t next;
             if (!config_decode(raw, &next)) return BLE_ATT_ERR_UNLIKELY;
 
             bool name0_chg = strcmp(cfg.trainer_name, next.trainer_name) != 0;
+            bool ep0_name_chg = strcmp(cfg.ep0_name, next.ep0_name) != 0;
             bool name1_chg = strcmp(cfg.ctrl_name, next.ctrl_name) != 0;
             bool hr_name_chg = strcmp(cfg.hr_name, next.hr_name) != 0;
-            bool hrs_chg = ((cfg.sys_flags ^ next.sys_flags) & SYS_FLAG_EXPOSE_HRS) != 0;
             bool ep_en_chg = ((cfg.sys_flags ^ next.sys_flags) & (SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE)) != 0;
             bool leaving_web = (cfg.ctrl_mode == CTRL_MODE_WEB && next.ctrl_mode != CTRL_MODE_WEB);
             bool mode_chg = (cfg.ctrl_mode != next.ctrl_mode);
@@ -815,17 +822,15 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             else if (cfg.ctrl_mode == CTRL_MODE_WEB) web_manual_active = true;
             else if (mode_chg) clear_control();
 
-            if (hrs_chg && !(cfg.sys_flags & SYS_FLAG_EXPOSE_HRS)) hr_client_close();
+            if (!(cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) || cfg.sim.synth_hr_bpm >= 50) hr_client_close();
             if (hr_name_chg) hr_client_close();
             if (ep_en_chg) sync_ep_enable_state();
-            if (name0_chg) {
-                configure(0);
-                if (trainer_is_live() || trainer_joining()) trainer_close();
-            }
+            if (name0_chg || ep0_name_chg) configure(0);
+            if (name0_chg && (trainer_is_live() || trainer_joining())) trainer_close();
             if (name1_chg) configure(1);
             ensure_online_state();
             advertise();
-            if ((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && !hr_client_joining()) {
+            if ((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && cfg.hr_name[0] && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining()) {
                 trainer_scan();
             }
             bridge_log("CFG mode=%u hrs=%u ep0=%u ep1=%u sim=%u",
@@ -1015,7 +1020,7 @@ void bridge_online(void) {
     stats.mode = stats.target = stats.res_level = 0;
     stats.grade = 0;
     bridge_log("LIVE FTMS caps=%04x lo=%u hi=%u", policy.capabilities, policy.lo, policy.hi);
-    if (name_has_wildcard(cfg.trainer_name) && trainer_live_name()[0]) configure(0);
+    if (!cfg.ep0_name[0] && name_has_wildcard(cfg.trainer_name) && trainer_live_name()[0]) configure(0);
     advertise();
 }
 
@@ -1569,7 +1574,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.8.1 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.8.3 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

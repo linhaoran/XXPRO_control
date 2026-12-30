@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.8.1</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.8.3</small>
       </div>
     </div>
     <div class="top-actions">
@@ -204,6 +204,44 @@
       </div>
 
       <div class="card">
+        <h2>
+          上行心率信号连接与搜索
+          <button type="button" id="btnApplyHr" class="btn sm primary">应用上行心率设置</button>
+        </h2>
+        <label class="toggle hrs-toggle">
+          <div>
+            <span>上行心率信号开关（仅写入 FTMS 0x2AD2）</span>
+            <small>开启后自动连接选定的心率广播信号并合入 FTMS <code>0x2AD2</code>。在下行开启心率模拟时会自动关闭此连接。</small>
+          </div>
+          <input id="chkExposeHrs" type="checkbox">
+        </label>
+
+        <div id="hrPanelBody" class="hr-panel-body">
+          <div class="hr-step">
+            <div class="hr-step-title">
+              <strong>搜索并选定附近心率广播信号（BLE HRS 0x180D）</strong>
+              <button type="button" id="btnScanHr" class="btn sm blue">扫描附近心率广播 (5s)</button>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>目标心率广播名称 / 通配符（留空则不连接）</label>
+                <input id="inHrName" type="text" maxlength="23" placeholder="如 XOSS*、X2PRO*、Forerunner*">
+              </div>
+              <div class="field">
+                <label>扫描结果通配符筛选</label>
+                <input id="inHrScanFilter" type="text" maxlength="24" placeholder="如 *X2*、*HR*（留空显示全部）">
+              </div>
+            </div>
+            <label class="toggle">
+              <div><span>仅显示标准心率广播设备 (0x180D)</span><small>隐藏不含心率服务的无关蓝牙设备</small></div>
+              <input id="chkScanHrsOnly" type="checkbox" checked>
+            </label>
+            <div id="hrScanList" class="scan-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>上行骑行台数据模式（功率模拟 / 缩放）</h2>
         <p class="hint">决定板卡对真机上行遥测的处理方式，可选择原样直通、按倍率与偏置缩放，或切换为纯模拟输出（具体模拟目标在「下行管理」中调整）。</p>
         <div class="choice-grid" id="simModeChoices">
@@ -279,8 +317,12 @@
                 <span>启用</span>
               </label>
             </div>
-            <div class="ep-meta">当前广播名：<code id="ep0EffName">Think XX01-1004014</code></div>
-            <div class="ep-rule">命名要求：与「上行设定」目标名同步；仅限可见 ASCII（≤ 22 字节）。当上行使用通配符（含 <code>*</code>/<code>?</code>）时，连上真机后自动镜像真机实际广播名，未连上前暂用 <code>XXPRO-VIEW</code>。</div>
+            <div class="field" style="margin:8px 0 6px">
+              <label>EP0 自定义广播名（留空则默认与上行信号相同）</label>
+              <input id="inEp0Name" type="text" maxlength="22" placeholder="留空 = 自动与上行目标同步">
+            </div>
+            <div class="ep-meta">当前生效广播名：<code id="ep0EffName">Think XX01-1004014</code></div>
+            <div class="ep-rule">默认留空时与上行目标同步（通配符连上真机后自动镜像，未连上前暂用 <code>XXPRO-VIEW</code>）；填写自定义名（可见 ASCII，建议 ≤ 18 字节以完整携带 FTMS/CPS/CSC，最长 22 字节）后将复制上行信号并以自定义名广播。</div>
           </div>
 
           <div class="ep-card">
@@ -320,53 +362,19 @@
 
       <div class="card">
         <h2>
-          FTMS 心率传输与心率带桥接（已移除 0x180D 服务）
-          <button type="button" id="btnApplyHr" class="btn sm primary">应用心率设置</button>
+          下行心率模拟（独立开关）
+          <button type="button" id="btnApplySimHr" class="btn sm primary">应用心率模拟</button>
         </h2>
         <label class="toggle hrs-toggle">
           <div>
-            <span>心率传输开关（仅写入 FTMS 0x2AD2）</span>
-            <small>固件已彻底移除 <code>0x180D</code> GATT 服务与广播（并更换 <code>XXPRO-CTRL</code> 蓝牙地址刷新手机缓存），杜绝 MyWhoosh 误识别 0 bpm 心率带。打开后仅将心率带或模拟心率合入 FTMS 数据包。</small>
+            <span>启用心率模拟（仅写入 FTMS 0x2AD2）</span>
+            <small>打开模拟时自动关闭上行的心率连接，并按下方滑块数值写入 <code>XXPRO-CTRL</code>（已移除 <code>0x180D</code> 服务）。</small>
           </div>
-          <input id="chkExposeHrs" type="checkbox">
+          <input id="chkSimHrEnable" type="checkbox">
         </label>
-
-        <div id="hrPanelBody" class="hr-panel-body">
-          <div class="hr-step">
-            <div class="hr-step-title">
-              <strong>① 心率带匹配（搜索 + 选择，同步传输给 XXPRO-CTRL / FTMS）</strong>
-              <button type="button" id="btnScanHr" class="btn sm blue">扫描附近心率带 (5s)</button>
-            </div>
-            <div class="grid-2">
-              <div class="field">
-                <label>目标心率带名称 / 通配符（留空则不连接真机）</label>
-                <input id="inHrName" type="text" maxlength="23" placeholder="如 XOSS*、X2PRO*、Forerunner*">
-              </div>
-              <div class="field">
-                <label>扫描结果通配符筛选</label>
-                <input id="inHrScanFilter" type="text" maxlength="24" placeholder="如 *X2*、*HR*（留空显示全部）">
-              </div>
-            </div>
-            <label class="toggle">
-              <div><span>仅显示标准心率设备 (0x180D)</span><small>隐藏不含心率服务的无关蓝牙设备</small></div>
-              <input id="chkScanHrsOnly" type="checkbox" checked>
-            </label>
-            <div id="hrScanList" class="scan-list"></div>
-          </div>
-
-          <div class="hr-step">
-            <div class="hr-step-title">
-              <strong>② 心率模拟功能（50–220 bpm，开启后覆盖真实心率带）</strong>
-            </div>
-            <label class="toggle">
-              <div><span>启用模拟心率</span><small>开启后按下方滑块数值写入 <code>XXPRO-CTRL</code>（仅 FTMS <code>0x2AD2</code>）</small></div>
-              <input id="chkSimHrEnable" type="checkbox">
-            </label>
-            <div class="field" style="margin-bottom:0">
-              <label>模拟心率 (50–220 bpm) <b id="lblSynthHr">关闭</b></label>
-              <input id="inSynthHr" type="range" min="50" max="220" step="1" value="140">
-            </div>
-          </div>
+        <div class="field" style="margin-bottom:0">
+          <label>模拟心率 (50–220 bpm) <b id="lblSynthHr">关闭</b></label>
+          <input id="inSynthHr" type="range" min="50" max="220" step="1" value="140">
         </div>
       </div>
 
