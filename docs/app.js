@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.9.3)
+/* XX PRO Web Bluetooth PWA Console (v3.9.4)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -722,6 +722,36 @@ if (typeof document !== 'undefined') {
   let audioCtx = null;
   let ftpWatts = Math.max(60, Math.min(600, Number(localStorage.getItem('xxpro_ftp_v1') || 220) || 220));
   if ($('inFtpW')) $('inFtpW').value = String(ftpWatts);
+
+  const UI_PREFS_KEY = 'xxpro_ui_prefs_v1';
+  const clampSimHr = (v) => Math.max(50, Math.min(220, Math.round(Number(v) || 140)));
+  function loadUiPrefs() {
+    const def = { simHrVal: 140, scanFtmsOnly: true, scanHrsOnly: true, wkBeep: true, workoutPlan: '' };
+    try {
+      const raw = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || '{}');
+      return {
+        simHrVal: clampSimHr(raw.simHrVal !== undefined ? raw.simHrVal : def.simHrVal),
+        scanFtmsOnly: raw.scanFtmsOnly !== undefined ? !!raw.scanFtmsOnly : def.scanFtmsOnly,
+        scanHrsOnly: raw.scanHrsOnly !== undefined ? !!raw.scanHrsOnly : def.scanHrsOnly,
+        wkBeep: raw.wkBeep !== undefined ? !!raw.wkBeep : def.wkBeep,
+        workoutPlan: typeof raw.workoutPlan === 'string' ? raw.workoutPlan : def.workoutPlan
+      };
+    } catch {
+      return def;
+    }
+  }
+  function saveUiPrefs(patch) {
+    try {
+      const next = { ...loadUiPrefs(), ...patch };
+      next.simHrVal = clampSimHr(next.simHrVal);
+      localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next));
+    } catch {}
+  }
+  const initPrefs = loadUiPrefs();
+  if ($('chkScanFtmsOnly')) $('chkScanFtmsOnly').checked = initPrefs.scanFtmsOnly;
+  if ($('chkScanHrsOnly')) $('chkScanHrsOnly').checked = initPrefs.scanHrsOnly;
+  if ($('chkWkBeep')) $('chkWkBeep').checked = initPrefs.wkBeep;
+  if ($('inWorkoutPlan') && initPrefs.workoutPlan) $('inWorkoutPlan').value = initPrefs.workoutPlan;
 
   function renderWorkoutBars(activeIdx) {
     const box = $('wkChart');
@@ -1578,7 +1608,13 @@ if (typeof document !== 'undefined') {
     $('inHrName').value = cfg.hrName || '';
     const simHrOn = cfg.synthHrBpm >= 50;
     $('chkSimHrEnable').checked = simHrOn;
-    $('inSynthHr').value = simHrOn ? Math.min(220, Math.max(50, cfg.synthHrBpm)) : 140;
+    if (simHrOn) {
+      const clampedHr = clampSimHr(cfg.synthHrBpm);
+      $('inSynthHr').value = clampedHr;
+      saveUiPrefs({ simHrVal: clampedHr });
+    } else {
+      $('inSynthHr').value = loadUiPrefs().simHrVal;
+    }
     updateHrUiState();
     $('inSmoothS').value = cfg.powerSmoothS || 0;
     $('lblSmoothS').textContent = (cfg.powerSmoothS || 0) > 0 ? `${cfg.powerSmoothS} 秒平滑` : '0 秒 (关闭)';
@@ -2356,7 +2392,10 @@ if (typeof document !== 'undefined') {
   $('inSynthW').addEventListener('input', (e) => $('lblSynthW').textContent = `${e.target.value} W`);
   $('inSynthCad').addEventListener('input', (e) => $('lblSynthCad').textContent = `${e.target.value} rpm`);
   $('inSynthSpd').addEventListener('input', (e) => $('lblSynthSpd').textContent = `${(e.target.value / 100).toFixed(1)} km/h`);
-  $('inSynthHr').addEventListener('input', updateHrUiState);
+  $('inSynthHr').addEventListener('input', () => {
+    saveUiPrefs({ simHrVal: clampSimHr($('inSynthHr').value) });
+    updateHrUiState();
+  });
   $('chkExposeHrs').addEventListener('change', () => {
     const turningOn = $('chkExposeHrs').checked;
     const closedSim = turningOn && $('chkSimHrEnable').checked;
@@ -2382,7 +2421,10 @@ if (typeof document !== 'undefined') {
     }
   });
   $('inHrScanFilter').addEventListener('input', renderHrScanList);
-  $('chkScanHrsOnly').addEventListener('change', renderHrScanList);
+  $('chkScanHrsOnly').addEventListener('change', () => {
+    saveUiPrefs({ scanHrsOnly: $('chkScanHrsOnly').checked });
+    renderHrScanList();
+  });
   $('btnScanHr').addEventListener('click', () => {
     scannedDevices.length = 0;
     renderScanList();
@@ -2446,7 +2488,10 @@ if (typeof document !== 'undefined') {
   });
   $('btnApplyDev').addEventListener('click', () => writeConfig());
   $('inScanFilter').addEventListener('input', renderScanList);
-  $('chkScanFtmsOnly').addEventListener('change', renderScanList);
+  $('chkScanFtmsOnly').addEventListener('change', () => {
+    saveUiPrefs({ scanFtmsOnly: $('chkScanFtmsOnly').checked });
+    renderScanList();
+  });
   $('inTrainerName').addEventListener('input', updateEp0EffName);
   $('inEp0Name').addEventListener('input', updateEp0EffName);
   $('btnSaveNvsPolicy').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
@@ -2493,9 +2538,11 @@ if (typeof document !== 'undefined') {
       $('inSynthCad').value = btn.dataset.c;
       const hv = Number(btn.dataset.h);
       if (hv >= 50) {
+        const clampedHr = clampSimHr(hv);
         $('chkExposeHrs').checked = false;
         $('chkSimHrEnable').checked = true;
-        $('inSynthHr').value = Math.min(220, hv);
+        $('inSynthHr').value = clampedHr;
+        saveUiPrefs({ simHrVal: clampedHr });
       }
       updateHrUiState();
       syncChoices('simModeChoices', 2);
@@ -2550,10 +2597,17 @@ if (typeof document !== 'undefined') {
   document.querySelectorAll('.wk-preset').forEach((btn) => {
     btn.addEventListener('click', () => {
       $('inWorkoutPlan').value = btn.dataset.plan;
+      saveUiPrefs({ workoutPlan: btn.dataset.plan });
       renderWorkoutBars(-1);
     });
   });
-  $('inWorkoutPlan').addEventListener('input', () => renderWorkoutBars(-1));
+  $('inWorkoutPlan').addEventListener('input', () => {
+    saveUiPrefs({ workoutPlan: $('inWorkoutPlan').value });
+    renderWorkoutBars(-1);
+  });
+  if ($('chkWkBeep')) {
+    $('chkWkBeep').addEventListener('change', () => saveUiPrefs({ wkBeep: $('chkWkBeep').checked }));
+  }
   $('btnImportZwo').addEventListener('click', () => $('inZwoFile').click());
   $('inZwoFile').addEventListener('change', async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -2562,7 +2616,9 @@ if (typeof document !== 'undefined') {
     try {
       const parsed = parseZwoXml(await file.text(), ftpWatts);
       if (!parsed.steps.length) throw new Error('未识别到有效训练段落');
-      $('inWorkoutPlan').value = parsed.steps.map((s) => `${s.watts} ${s.sec}`).join(', ');
+      const planStr = parsed.steps.map((s) => `${s.watts} ${s.sec}`).join(', ');
+      $('inWorkoutPlan').value = planStr;
+      saveUiPrefs({ workoutPlan: planStr });
       renderWorkoutBars(-1);
       toast(`已导入「${parsed.name}」(${parsed.steps.length} 段，基于 FTP ${ftpWatts}W)`);
     } catch (err) {

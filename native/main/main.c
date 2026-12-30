@@ -199,6 +199,19 @@ static bool hr_hist_save_nvs(void) {
     return rc == ESP_OK;
 }
 
+static void config_prepare_nvs(const xxpro_config_t *src, uint8_t out[ADMIN_CONFIG_LEN]) {
+    xxpro_config_t to_save = *src;
+    if (!(to_save.sys_flags & SYS_FLAG_PERSIST_SIM)) {
+        xxpro_config_t def;
+        config_defaults(&def);
+        uint8_t smooth_s = to_save.sim.power_smooth_s;
+        to_save.sim = def.sim;
+        to_save.sim.power_smooth_s = smooth_s;
+    }
+    if (to_save.ctrl_mode == CTRL_MODE_WEB) to_save.ctrl_mode = CTRL_MODE_EP1;
+    config_encode(&to_save, out);
+}
+
 static void config_load_nvs(void) {
     config_defaults(&cfg);
     memset(&hr_hist, 0, sizeof(hr_hist));
@@ -225,8 +238,11 @@ static void config_load_nvs(void) {
         if (config_decode(blob, &loaded)) {
             cfg = loaded;
             if (!(cfg.sys_flags & SYS_FLAG_PERSIST_SIM)) {
-                cfg.sim.mode = SIM_PASSTHROUGH;
-                cfg.sim.synth_hr_bpm = 0;
+                xxpro_config_t def;
+                config_defaults(&def);
+                uint8_t smooth_s = cfg.sim.power_smooth_s;
+                cfg.sim = def.sim;
+                cfg.sim.power_smooth_s = smooth_s;
             }
             if (cfg.ctrl_mode == CTRL_MODE_WEB) cfg.ctrl_mode = CTRL_MODE_EP1;
         }
@@ -240,14 +256,8 @@ static void config_load_nvs(void) {
 static bool config_save_nvs(void) {
     nvs_handle_t nh;
     if (nvs_open("xxpro", NVS_READWRITE, &nh) != ESP_OK) return false;
-    xxpro_config_t to_save = cfg;
-    if (!(to_save.sys_flags & SYS_FLAG_PERSIST_SIM)) {
-        to_save.sim.mode = SIM_PASSTHROUGH;
-        to_save.sim.synth_hr_bpm = 0;
-    }
-    if (to_save.ctrl_mode == CTRL_MODE_WEB) to_save.ctrl_mode = CTRL_MODE_EP1;
     uint8_t blob[ADMIN_CONFIG_LEN];
-    config_encode(&to_save, blob);
+    config_prepare_nvs(&cfg, blob);
     esp_err_t rc = nvs_set_blob(nh, "cfg", blob, sizeof(blob));
     if (rc == ESP_OK) rc = nvs_set_blob(nh, "hr_hist", &hr_hist, sizeof(hr_hist));
     if (rc == ESP_OK) rc = nvs_commit(nh);
@@ -690,7 +700,7 @@ static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
 #else
     else if (uuid == 0x2a24) s = "XXPRO";
 #endif
-    else if (uuid == 0x2a26) s = "3.9.3";
+    else if (uuid == 0x2a26) s = "3.9.4";
     if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -951,18 +961,21 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             bool hr_name_chg = strcmp(cfg.hr_name, next.hr_name) != 0;
             bool hr_adv_chg = strcmp(cfg.hr_adv_name, next.hr_adv_name) != 0;
             bool hr_out_chg = (cfg.hr_out_flags != next.hr_out_flags);
-            bool hrs_sw_chg = ((cfg.sys_flags ^ next.sys_flags) & SYS_FLAG_EXPOSE_HRS) != 0;
             bool ch2_ep0_chg = ((cfg.hr_out_flags ^ next.hr_out_flags) & HR_OUT_FTMS_EP0) != 0;
             bool ch2_ep1_chg = ((cfg.hr_out_flags ^ next.hr_out_flags) & HR_OUT_FTMS_EP1) != 0;
             bool ep_en_chg = ((cfg.sys_flags ^ next.sys_flags) & (SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE)) != 0;
             bool leaving_web = (cfg.ctrl_mode == CTRL_MODE_WEB && next.ctrl_mode != CTRL_MODE_WEB);
             bool mode_chg = (cfg.ctrl_mode != next.ctrl_mode);
 
+            uint8_t prev_nvs[ADMIN_CONFIG_LEN], next_nvs[ADMIN_CONFIG_LEN];
+            config_prepare_nvs(&cfg, prev_nvs);
+            config_prepare_nvs(&next, next_nvs);
+
             cfg = next;
             if (hr_name_chg && cfg.hr_name[0] && !name_has_wildcard(cfg.hr_name)) {
                 hr_hist_record(&hr_hist, cfg.hr_name);
             }
-            if (hrs_sw_chg || hr_name_chg || hr_out_chg || hr_adv_chg) {
+            if (memcmp(prev_nvs, next_nvs, ADMIN_CONFIG_LEN) != 0) {
                 config_save_nvs();
             }
             if (cfg.sim.power_smooth_s == 0) power_smooth_reset(&pwr_smooth);
@@ -1778,7 +1791,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.9.3 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.9.4 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

@@ -375,7 +375,53 @@ vm.runInNewContext(jsSrc, sandbox);
   assert.strictEqual(byId.get('hrRecentList').childElementCount, 3);
   assert(byId.get('hrRecentList').children[0].textContent.includes('Forerunner'));
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3+Ch2, Status page, HR relay auto-link, MRU HR history, offline->synth, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
+  // 12. v3.9.4 Local UI prefs persistence (sim HR value saved while switch stays OFF, scan filters, beep, workout plan)
+  byId.get('inSynthHr').value = '168';
+  byId.get('inSynthHr').dispatch('input');
+  let prefs = JSON.parse(storage.get('xxpro_ui_prefs_v1'));
+  assert.strictEqual(prefs.simHrVal, 168);
+
+  // Turning sim HR switch OFF via config refresh (synthHrBpm=0) keeps saved bpm 168 in slider
+  const offCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  offCfg.synthHrBpm = 0;
+  serverCfg = proto.encodeConfig(offCfg);
+  byId.get('chkSimHrEnable').checked = false;
+  byId.get('chkSimHrEnable').dispatch('change');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('chkSimHrEnable').checked, false);
+  assert.strictEqual(Number(byId.get('inSynthHr').value), 168);
+
+  // Simulate fresh reload with synthHrBpm=0 and verify restored slider value & UI prefs
+  byId.get('chkScanFtmsOnly').checked = false;
+  byId.get('chkScanFtmsOnly').dispatch('change');
+  byId.get('chkScanHrsOnly').checked = false;
+  byId.get('chkScanHrsOnly').dispatch('change');
+  byId.get('chkWkBeep').checked = false;
+  byId.get('chkWkBeep').dispatch('change');
+  byId.get('inWorkoutPlan').value = '120 60, 200 120';
+  byId.get('inWorkoutPlan').dispatch('input');
+  prefs = JSON.parse(storage.get('xxpro_ui_prefs_v1'));
+  assert.strictEqual(prefs.scanFtmsOnly, false);
+  assert.strictEqual(prefs.scanHrsOnly, false);
+  assert.strictEqual(prefs.wkBeep, false);
+  assert.strictEqual(prefs.workoutPlan, '120 60, 200 120');
+
+  // Re-run script in fresh sandbox sharing same storage to confirm reload restoration
+  byId.get('chkScanFtmsOnly').checked = true;
+  byId.get('chkScanHrsOnly').checked = true;
+  byId.get('chkWkBeep').checked = true;
+  byId.get('inWorkoutPlan').value = '';
+  byId.get('inSynthHr').value = '140';
+  const freshSandbox = { ...sandbox };
+  vm.runInNewContext(jsSrc, freshSandbox);
+  assert.strictEqual(byId.get('chkScanFtmsOnly').checked, false);
+  assert.strictEqual(byId.get('chkScanHrsOnly').checked, false);
+  assert.strictEqual(byId.get('chkWkBeep').checked, false);
+  assert.strictEqual(byId.get('inWorkoutPlan').value, '120 60, 200 120');
+  assert.strictEqual(byId.get('chkSimHrEnable').checked, false);
+  assert.strictEqual(Number(byId.get('inSynthHr').value), 168);
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3+Ch2, Status page, HR relay auto-link, MRU HR history, offline->synth, UI prefs persistence, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);
