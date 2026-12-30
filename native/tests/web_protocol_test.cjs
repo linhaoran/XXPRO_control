@@ -37,7 +37,7 @@ assert.strictEqual(defBytes.length, app.CFG_LEN);
 assert.deepStrictEqual(app.decodeConfig(new DataView(defBytes.buffer)), def);
 
 const custom = {
-  ctrlMode: 3,
+  ctrlMode: 0,
   limitAction: 1,
   sysFlags: 0x3f,
   powerMax: 1850,
@@ -61,7 +61,11 @@ const custom = {
   hrName: 'XOSS-X2PRO*',
   ep0Name: 'XXPRO-GARMIN',
   hrOutFlags: 0x0f,
-  hrAdvName: 'MY-HR-BELT'
+  hrAdvName: 'MY-HR-BELT',
+  tacxFlags: 0x01,
+  tacxModel: 1,
+  tacxName: 'Tacx Flux 2 12345',
+  ctrlPrio: [3, 1, 2]
 };
 const cBytes = app.encodeConfig(custom);
 assert.deepStrictEqual(app.decodeConfig(new DataView(cBytes.buffer)), custom);
@@ -71,10 +75,37 @@ assert.strictEqual(old100.hrName, 'XOSS-X2PRO*');
 assert.strictEqual(old100.ep0Name, '');
 assert.strictEqual(old100.hrOutFlags, app.HR_OUT_FTMS_EP0 | app.HR_OUT_FTMS_EP1);
 assert.strictEqual(old100.hrAdvName, 'XXPRO-HR');
+assert.strictEqual(old100.tacxFlags, 0);
+assert.strictEqual(old100.tacxModel, 0);
+assert.strictEqual(old100.tacxName, 'Tacx Neo 2T 04014');
+assert.deepStrictEqual(old100.ctrlPrio, [2, 3, 1]);
 // Backward compatibility: 124B v3.8.3 config preserves ep0Name & defaults hrAdvName
 const old124 = app.decodeConfig(new DataView(cBytes.buffer.slice(0, 124)));
 assert.strictEqual(old124.ep0Name, 'XXPRO-GARMIN');
 assert.strictEqual(old124.hrAdvName, 'XXPRO-HR');
+// Backward compatibility: 144B v3.9.x config preserves hrAdvName & defaults Tacx EP3
+const old144 = app.decodeConfig(new DataView(cBytes.buffer.slice(0, 144)));
+assert.strictEqual(old144.hrAdvName, 'MY-HR-BELT');
+assert.strictEqual(old144.tacxFlags, 0);
+assert.strictEqual(old144.tacxName, 'Tacx Neo 2T 04014');
+// Backward compatibility: 166B v3.10.0 config preserves tacxName & defaults ctrlPrio
+const old166 = app.decodeConfig(new DataView(cBytes.buffer.slice(0, 166)));
+assert.strictEqual(old166.tacxName, 'Tacx Flux 2 12345');
+assert.deepStrictEqual(old166.ctrlPrio, [2, 3, 1]);
+// Priority sanitizer & resolveCtrlOwner
+assert.deepStrictEqual(app.sanitizeCtrlPrio([2, 2, 1]), [2, 3, 1]);
+assert.strictEqual(app.resolveCtrlOwner(
+  { ...custom, ctrlMode: 0, simMode: 0, ctrlPrio: [3, 2, 1], sysFlags: 0, tacxFlags: 1 },
+  { ep0Conn: true, ep1Conn: true, ep4Conn: true, trainerLive: true }
+), 3);
+assert.strictEqual(app.resolveCtrlOwner(
+  { ...custom, ctrlMode: 0, simMode: 2, ctrlPrio: [3, 2, 1], sysFlags: 0, tacxFlags: 1 },
+  { ep0Conn: true, ep1Conn: true, ep4Conn: true, trainerLive: true }
+), 4);
+assert.strictEqual(app.resolveCtrlOwner(
+  { ...custom, ctrlMode: 3, simMode: 0, ctrlPrio: [3, 2, 1], sysFlags: 0, tacxFlags: 1 },
+  { ep0Conn: true, ep1Conn: true, ep4Conn: true, trainerLive: true }
+), 0);
 // Wrong protocol version rejected
 cBytes[0] = 99;
 assert.strictEqual(app.decodeConfig(new DataView(cBytes.buffer)), null);
@@ -147,6 +178,20 @@ assert.strictEqual(st76.hrStale, true);
 assert.strictEqual(st76.hrRssi, -59);
 assert.strictEqual(st76.rawHrBpm, 146);
 assert.strictEqual(st76.ep3Rssi, -63);
+
+const buf82 = new ArrayBuffer(82);
+new Uint8Array(buf82).set(new Uint8Array(buf76));
+const dv82 = new DataView(buf82);
+dv82.setUint8(76, 0x01 | 0x02 | 0x08); // ep4Adv + ep4Conn + ep4FecSub
+dv82.setInt8(77, -61);
+dv82.setUint32(78, 1234, true);
+const st82 = app.decodeState(dv82);
+assert.strictEqual(st82.ep4Adv, true);
+assert.strictEqual(st82.ep4Conn, true);
+assert.strictEqual(st82.ep4Sub, false);
+assert.strictEqual(st82.ep4FecSub, true);
+assert.strictEqual(st82.ep4Rssi, -61);
+assert.strictEqual(st82.txEp4, 1234);
 
 // 5. Workout plan parser & Ride Session NP/kJ/distance tracker
 const wk = app.parseWorkoutPlan('100 20, 180x30; 240*15\n9999 2');

@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "tacx_fec.h"
 #include "light_driver.h"
 #include "log_store.h"
 #include "usb_cli.h"
@@ -27,6 +28,11 @@
     BLE_UUID128_DECLARE((tail), 0x00, 0x56, 0x78, 0x12, 0x34, 0x56, 0x78, \
                         0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0)
 
+// Tacx FE-C over BLE UUID: 6E40FEC1/2/3-B5A3-F393-E0A9-E50E24DCCA9E (little-endian for NimBLE)
+#define TACX_FEC_UUID128(b12) \
+    BLE_UUID128_DECLARE(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, \
+                        0x93, 0xf3, 0xa3, 0xb5, (b12), 0xfe, 0x40, 0x6e)
+
 #if CONFIG_IDF_TARGET_ESP32S3
 #define BOOT_BTN_PIN GPIO_NUM_0
 #elif CONFIG_IDF_TARGET_ESP32C3
@@ -41,14 +47,15 @@ hr_history_t hr_hist;
 
 static struct ble_npl_callout timer;
 static uint16_t data_h, status_h, ctrl_h, cps_h, csc_h, hr_h, hrs_svc_h;
+static uint16_t fec_rx_h, fec_tx_h;
 static uint16_t admin_state_h, admin_cfg_h, admin_cmd_h, admin_log_h;
 
 static struct endpoint_state {
     uint16_t conn;
-    bool configured, notify, status, indicate, cps_notify, csc_notify, hr_notify;
+    bool configured, notify, status, indicate, cps_notify, csc_notify, hr_notify, fec_notify;
     bool admin_state, admin_cmd, admin_log;
     ble_addr_t addr;
-} ep[4];
+} ep[5];
 
 static bool online;
 static bool web_manual_active;
@@ -78,6 +85,8 @@ static uint16_t ble_dump_chunk_cap = 220;
 static int8_t cached_rssi[3] = { -127, -127, -127 }; // [0]=trainer, [1]=ep0, [2]=ep1
 static int8_t cached_hr_rssi = -127;
 static int8_t cached_ep3_rssi = -127;
+static int8_t cached_ep4_rssi = -127;
+static tacx_fec_state_t tacx_fec;
 
 static struct command {
     uint8_t raw[7];
@@ -90,7 +99,7 @@ static int64_t sent, indicating;
 static enum endpoint indicating_ep = UNKNOWN;
 
 static struct {
-    unsigned frames, tx[2], drops, requests, ok, errors, merged, disconnects;
+    unsigned frames, tx[2], tx_ep4, drops, requests, ok, errors, merged, disconnects;
     bike_sample_t raw, out;
     unsigned mode, target, res_level, last_rtt_ms;
     int grade;
@@ -108,12 +117,29 @@ static bool offline_sim_enabled(void) {
 }
 
 static enum endpoint role(uint16_t c) {
-    if (c == NO_LINK) return UNKNOWN;
-    if (ep[0].conn == c) return VIEW;
-    if (ep[1].conn == c) return CONTROL;
-    if (ep[2].conn == c) return ADMIN;
-    if (ep[3].conn == c) return HR_EP;
-    return UNKNOWN;
+    if (c == NO_LINK) return EP_UNKNOWN;
+    if (ep[EP_ADMIN].conn == c) return EP_ADMIN;
+    if (ep[EP_ZHIQI].conn == c) return EP_ZHIQI;
+    if (ep[EP_FTMS].conn == c) return EP_FTMS;
+    if (ep[EP_TACX].conn == c) return EP_TACX;
+    if (ep[EP_HR].conn == c) return EP_HR;
+    return EP_UNKNOWN;
+}
+
+static bool ep_enabled(int i);
+
+static uint8_t active_conn_mask(void) {
+    uint8_t mask = 0;
+    static const int ctrl_eps[3] = { EP_ZHIQI, EP_FTMS, EP_TACX };
+    for (int k = 0; k < 3; k++) {
+        int e = ctrl_eps[k];
+        if (ep_enabled(e) && ep[e].conn != NO_LINK) mask |= (uint8_t)(1u << e);
+    }
+    return mask;
+}
+
+static enum endpoint current_ctrl_ep(void) {
+    return resolve_ctrl_ep(&cfg, active_conn_mask(), trainer_is_live());
 }
 
 static uint8_t effective_hr_bpm(void) {
@@ -155,8 +181,8 @@ static void fmt_hex(const uint8_t *d, size_t n, char *out, size_t cap) {
 
 static void summary(void) {
     uint32_t up_s = (uint32_t)(millis() / 1000);
-    unsigned sub0 = (ep[0].conn != NO_LINK && ep[0].notify) ? 1u : 0u;
-    unsigned sub1 = (ep[1].conn != NO_LINK && ep[1].notify) ? 1u : 0u;
+    unsigned sub0 = (ep[EP_ZHIQI].conn != NO_LINK && ep[EP_ZHIQI].notify) ? 1u : 0u;
+    unsigned sub1 = (ep[EP_FTMS].conn != NO_LINK && ep[EP_FTMS].notify) ? 1u : 0u;
     unsigned fheap = (unsigned)esp_get_free_heap_size();
     unsigned mheap = (unsigned)esp_get_minimum_free_heap_size();
     ESP_LOGI(TAG,
@@ -227,12 +253,23 @@ static void config_load_nvs(void) {
     memset(blob, 0, sizeof(blob));
     size_t sz = sizeof(blob);
     if (nvs_get_blob(nh, "cfg", blob, &sz) == ESP_OK &&
-        (sz == ADMIN_CONFIG_LEN || sz == 124u || sz == 100u || sz == 76u)) {
-        if (sz < ADMIN_CONFIG_LEN) {
+        (sz == ADMIN_CONFIG_LEN || sz == 166u || sz == 144u || sz == 124u || sz == 100u || sz == 76u)) {
+        if (sz < 144u) {
             memcpy(blob + 125, "XXPRO-HR", 9);
             if (blob[3] & SYS_FLAG_EXPOSE_HRS) {
                 blob[124] = (uint8_t)(HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1);
             }
+        }
+        if (sz < 166u) {
+            blob[12] |= 0x04u;
+            blob[144] = 0;
+            blob[145] = TACX_MODEL_NEO_2T;
+            memcpy(blob + 146, "Tacx Neo 2T 04014", 18);
+        }
+        if (sz < ADMIN_CONFIG_LEN) {
+            blob[166] = EP_FTMS;
+            blob[167] = EP_TACX;
+            blob[168] = EP_ZHIQI;
         }
         xxpro_config_t loaded;
         if (config_decode(blob, &loaded)) {
@@ -308,10 +345,10 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     if (live) f1 |= 0x02;
     if (trainer_joining()) f1 |= 0x04;
     if (policy.granted) f1 |= 0x08;
-    if (ep[0].conn != NO_LINK) f1 |= 0x10;
-    if (ep[0].conn != NO_LINK && ep[0].notify) f1 |= 0x20;
-    if (ep[1].conn != NO_LINK) f1 |= 0x40;
-    if (ep[1].conn != NO_LINK && ep[1].notify) f1 |= 0x80;
+    if (ep[EP_ZHIQI].conn != NO_LINK) f1 |= 0x10;
+    if (ep[EP_ZHIQI].conn != NO_LINK && ep[EP_ZHIQI].notify) f1 |= 0x20;
+    if (ep[EP_FTMS].conn != NO_LINK) f1 |= 0x40;
+    if (ep[EP_FTMS].conn != NO_LINK && ep[EP_FTMS].notify) f1 |= 0x80;
     out[2] = f1;
 
     uint8_t f2 = 0;
@@ -321,11 +358,11 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     if (policy.capabilities & 0x0008u) f2 |= 0x08;
     if (policy.capabilities & 0x2000u) f2 |= 0x10;
     if (policy.capabilities & 0x0004u) f2 |= 0x20;
-    if ((ep[0].conn != NO_LINK && ep[0].hr_notify) ||
-        (ep[1].conn != NO_LINK && ep[1].hr_notify) ||
-        (ep[HR_EP].conn != NO_LINK && ep[HR_EP].hr_notify)) f2 |= 0x40;
-    if ((ep[0].conn != NO_LINK && (ep[0].cps_notify || ep[0].csc_notify)) ||
-        (ep[1].conn != NO_LINK && (ep[1].cps_notify || ep[1].csc_notify))) f2 |= 0x80;
+    if ((ep[EP_ZHIQI].conn != NO_LINK && ep[EP_ZHIQI].hr_notify) ||
+        (ep[EP_FTMS].conn != NO_LINK && ep[EP_FTMS].hr_notify) ||
+        (ep[EP_HR].conn != NO_LINK && ep[EP_HR].hr_notify)) f2 |= 0x40;
+    if ((ep[EP_ZHIQI].conn != NO_LINK && (ep[EP_ZHIQI].cps_notify || ep[EP_ZHIQI].csc_notify)) ||
+        (ep[EP_FTMS].conn != NO_LINK && (ep[EP_FTMS].cps_notify || ep[EP_FTMS].csc_notify))) f2 |= 0x80;
     out[3] = f2;
 
     put32(out + 4, (uint32_t)(now / 1000));
@@ -335,12 +372,15 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     put16(out + 14, stats.out.speed100);
     put16(out + 16, stats.out.rpm2);
     put16(out + 18, (uint16_t)stats.out.watts);
-    out[20] = stats.out.hr_bpm;
+    uint8_t eff_hr = effective_hr_bpm();
+    bool any_hr_out = (cfg.hr_out_flags & (HR_OUT_BLE_ADV | HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1)) != 0 ||
+                      (cfg.tacx_flags & TACX_FLAG_EMBED_HR) != 0;
+    out[20] = stats.out.hr_bpm ? stats.out.hr_bpm : (any_hr_out ? eff_hr : 0);
     out[21] = (uint8_t)stats.mode;
     put16(out + 22, (uint16_t)stats.target);
     put16(out + 24, (uint16_t)(int16_t)stats.grade);
     out[26] = (uint8_t)stats.res_level;
-    out[27] = web_manual_active ? OWNER_WEB : (policy.granted ? policy.owner : OWNER_NONE);
+    out[27] = endpoint_to_owner(current_ctrl_ep());
     put32(out + 28, stats.frames);
     put32(out + 32, stats.tx[0]);
     put32(out + 36, stats.tx[1]);
@@ -368,13 +408,21 @@ static void encode_admin_state(uint8_t out[ADMIN_STATE_LEN]) {
     if (ep[HR_EP].configured && ble_gap_ext_adv_active(HR_EP)) f3 |= 0x04;
     if (ep[HR_EP].conn != NO_LINK) f3 |= 0x08;
     if (ep[HR_EP].conn != NO_LINK && ep[HR_EP].hr_notify) f3 |= 0x10;
-    if (ep[0].configured && ble_gap_ext_adv_active(0)) f3 |= 0x20;
-    if (ep[1].configured && ble_gap_ext_adv_active(1)) f3 |= 0x40;
+    if (ep[EP_ZHIQI].configured && ble_gap_ext_adv_active(EP_ZHIQI)) f3 |= 0x20;
+    if (ep[EP_FTMS].configured && ble_gap_ext_adv_active(EP_FTMS)) f3 |= 0x40;
     if (hr_client_is_stale()) f3 |= 0x80;
     out[72] = f3;
     out[73] = (uint8_t)cached_hr_rssi;
     out[74] = hr_client_bpm();
     out[75] = (uint8_t)cached_ep3_rssi;
+    uint8_t f4 = 0;
+    if (ep[TACX_EP].configured && ble_gap_ext_adv_active(TACX_EP)) f4 |= 0x01;
+    if (ep[TACX_EP].conn != NO_LINK) f4 |= 0x02;
+    if (ep[TACX_EP].conn != NO_LINK && ep[TACX_EP].notify) f4 |= 0x04;
+    if (ep[TACX_EP].conn != NO_LINK && ep[TACX_EP].fec_notify) f4 |= 0x08;
+    out[76] = f4;
+    out[77] = (uint8_t)cached_ep4_rssi;
+    put32(out + 78, stats.tx_ep4);
 }
 
 static void admin_cmd_ack(uint8_t cmd, uint8_t rc) {
@@ -422,19 +470,35 @@ static bool enqueue_cmd(uint8_t src, const uint8_t *raw, uint8_t len) {
     return true;
 }
 
+static void release_adv(int i) {
+    if (i < 0 || i > 4 || !ep[i].configured) return;
+    if (ble_gap_ext_adv_active(i)) ble_gap_ext_adv_stop(i);
+    ble_gap_ext_adv_remove(i);
+    ep[i].configured = false;
+}
+
 static bool ep_enabled(int i) {
-    if (i == 0) return !(cfg.sys_flags & SYS_FLAG_EP0_DISABLE);
-    if (i == 1) return !(cfg.sys_flags & SYS_FLAG_EP1_DISABLE);
-    if (i == HR_EP) return (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
+    if (i == EP_ADMIN) return true;
+    if (i == EP_ZHIQI) return !(cfg.sys_flags & SYS_FLAG_EP0_DISABLE);
+    if (i == EP_FTMS) return !(cfg.sys_flags & SYS_FLAG_EP1_DISABLE);
+    if (i == EP_TACX) return (cfg.tacx_flags & TACX_FLAG_ENABLE) != 0;
+    if (i == EP_HR) return (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
     return true;
 }
 
 static void sync_ep_enable_state(void) {
-    for (int i = 0; i < 2; i++) {
+    static const int zf_eps[2] = { EP_ZHIQI, EP_FTMS };
+    for (int k = 0; k < 2; k++) {
+        int i = zf_eps[k];
         if (!ep_enabled(i)) {
-            if (ep[i].configured && ble_gap_ext_adv_active(i)) ble_gap_ext_adv_stop(i);
+            release_adv(i);
             if (ep[i].conn != NO_LINK) ble_gap_terminate(ep[i].conn, BLE_ERR_REM_USER_CONN_TERM);
         }
+    }
+    bool en_tacx = ep_enabled(EP_TACX);
+    if (!en_tacx) {
+        release_adv(EP_TACX);
+        if (ep[EP_TACX].conn != NO_LINK) ble_gap_terminate(ep[EP_TACX].conn, BLE_ERR_REM_USER_CONN_TERM);
     }
 }
 
@@ -442,17 +506,19 @@ static bool ep_hr_service_allowed(enum endpoint id) {
     if (id == HR_EP) return (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
     if (id == VIEW) return (cfg.hr_out_flags & HR_OUT_FTMS_EP0) != 0;
     if (id == CONTROL) return (cfg.hr_out_flags & HR_OUT_FTMS_EP1) != 0;
+    if (id == TACX_EP) return (cfg.tacx_flags & TACX_FLAG_EMBED_HR) != 0;
     return false;
 }
 
 static void sync_hrs_state(void) {
-    bool any_hr = (cfg.hr_out_flags & (HR_OUT_BLE_ADV | HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1)) != 0;
+    bool any_hr = (cfg.hr_out_flags & (HR_OUT_BLE_ADV | HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1)) != 0 ||
+                  (cfg.tacx_flags & TACX_FLAG_EMBED_HR) != 0;
     bool en_ep3 = (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
     if (hrs_svc_h) {
         ble_gatts_svc_set_visibility(hrs_svc_h, any_hr ? 1 : 0);
     }
     if (!en_ep3) {
-        if (ep[HR_EP].configured && ble_gap_ext_adv_active(HR_EP)) ble_gap_ext_adv_stop(HR_EP);
+        release_adv(HR_EP);
         if (ep[HR_EP].conn != NO_LINK) ble_gap_terminate(ep[HR_EP].conn, BLE_ERR_REM_USER_CONN_TERM);
     }
 }
@@ -463,23 +529,27 @@ static int configure(unsigned i) {
     struct endpoint_state *p = &ep[i];
     if (p->configured && ble_gap_ext_adv_active(i)) ble_gap_ext_adv_stop(i);
     struct ble_gap_ext_adv_params par = {
-        .legacy_pdu = 1, .connectable = 1, .scannable = 1, .own_addr_type = BLE_OWN_ADDR_RANDOM,
+        .legacy_pdu = 1, .connectable = 1, .scannable = 1,
+        .own_addr_type = (i == EP_TACX) ? BLE_OWN_ADDR_PUBLIC : BLE_OWN_ADDR_RANDOM,
         .itvl_min = 240, .itvl_max = 256, .primary_phy = BLE_HCI_LE_PHY_1M, .secondary_phy = BLE_HCI_LE_PHY_1M
     };
-    if (i == 0) par.itvl_min = par.itvl_max = 200; // 125 ms
-    if (i == 2 || i == 3) { par.itvl_min = 320; par.itvl_max = 400; } // 200..250 ms for Admin / HR
+    if (i == EP_ZHIQI) par.itvl_min = par.itvl_max = 200; // 125 ms
+    if (i == EP_ADMIN || i == EP_HR) { par.itvl_min = 320; par.itvl_max = 400; } // 200..250 ms for Admin / HR
+    if (i == EP_TACX) { par.itvl_min = 240; par.itvl_max = 320; } // 150..200 ms for Tacx EP3
     int rc = ble_gap_ext_adv_configure(i, &par, NULL, gap_cb, p);
     if (rc) return rc;
-    rc = ble_gap_ext_adv_set_addr(i, &p->addr);
-    if (rc) return rc;
+    if (par.own_addr_type == BLE_OWN_ADDR_RANDOM) {
+        rc = ble_gap_ext_adv_set_addr(i, &p->addr);
+        if (rc) return rc;
+    }
 
     uint8_t adv[31];
     uint8_t rsp_buf[31];
     const uint8_t *response = rsp_buf;
     size_t adv_len = 0, response_len = 0;
 
-    if (i == 2) {
-        // Admin endpoint: Flags(3) + UUID128(18) + Short Name "XXPRO"(7) = 28 bytes
+    if (i == EP_ADMIN) {
+        // EP0 Admin endpoint: Flags(3) + UUID128(18) + Short Name "XXPRO"(7) = 28 bytes
         static const uint8_t admin_adv[28] = {
             2, 0x01, 0x06,
             17, 0x07,
@@ -494,8 +564,8 @@ static int configure(unsigned i) {
         adv_len = sizeof(admin_adv);
         response = admin_rsp;
         response_len = sizeof(admin_rsp);
-    } else if (i == 3) {
-        // Standalone HR endpoint (EP3): Flags(3) + UUID16 0x180D(4) + Appearance 0x0341(4) + Name
+    } else if (i == EP_HR) {
+        // EP4 Standalone HR endpoint: Flags(3) + UUID16 0x180D(4) + Appearance 0x0341(4) + Name
         const char *hname = cfg.hr_adv_name[0] ? cfg.hr_adv_name : "XXPRO-HR";
         size_t hlen = strlen(hname);
         if (hlen > 18) hlen = 18;
@@ -512,8 +582,33 @@ static int configure(unsigned i) {
         adv_len = 13 + hlen;
         response = hr_rsp;
         response_len = sizeof(hr_rsp);
+    } else if (i == EP_TACX) {
+        // EP3 Standalone Tacx endpoint: match OevreFlataeker/ftms_emu proven NEO 2T ADV layout
+        // Primary ADV (<=31B): Flags(3) + UUID16 0x1816/0x180A(6) + Appearance 0x0480(4) + Mfg 0x0689 + 0x00(5) + Name(<=11)
+        static const uint8_t tacx_hdr[18] = {
+            2, 0x01, 0x06,
+            5, 0x03, 0x16, 0x18, 0x0a, 0x18,
+            3, 0x19, 0x80, 0x04,
+            4, 0xff, 0x89, 0x06, 0x00
+        };
+        // Scan Response (25B): Complete UUID128 6E40FEC1(18) + FTMS Service Data(7)
+        static const uint8_t tacx_rsp[25] = {
+            0x11, 0x07, 0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3,
+            0xa3, 0xb5, 0xc1, 0xfe, 0x40, 0x6e,
+            6, 0x16, 0x26, 0x18, 1, 0x20, 0
+        };
+        const char *tname = cfg.tacx_name[0] ? cfg.tacx_name : "Tacx Neo 2T 04014";
+        size_t tlen = strlen(tname);
+        if (tlen > 11) tlen = 11;
+        memcpy(adv, tacx_hdr, sizeof(tacx_hdr));
+        adv[18] = (uint8_t)(tlen + 1);
+        adv[19] = 0x09;
+        memcpy(adv + 20, tname, tlen);
+        adv_len = 20 + tlen;
+        response = tacx_rsp;
+        response_len = sizeof(tacx_rsp);
     } else {
-        const char *name = (i == 0)
+        const char *name = (i == EP_ZHIQI)
             ? (cfg.ep0_name[0]
                 ? cfg.ep0_name
                 : (name_has_wildcard(cfg.trainer_name)
@@ -532,7 +627,7 @@ static int configure(unsigned i) {
         response = ctrl_rsp;
         response_len = sizeof(ctrl_rsp);
 
-        if (i == 0) {
+        if (i == EP_ZHIQI) {
             static const uint8_t original_rsp[] = {
                 0x11, 0x07, 0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3,
                 0xa3, 0xb5, 0xc1, 0xfe, 0x40, 0x6e, 6, 0x16, 0x26, 0x18, 1, 0x20, 0
@@ -560,26 +655,41 @@ static int configure(unsigned i) {
 }
 
 static void advertise(void) {
-    for (int i = 0; i < 4; i++) {
-        if (i < 2 && (!online || !ep_enabled(i))) continue;
-        if (i == HR_EP) {
-            bool want_adv = (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
+    for (int i = 0; i < 5; i++) {
+        bool want = false;
+        if (i == EP_ADMIN) {
+            want = (ep[i].conn == NO_LINK);
+        } else if (i == EP_ZHIQI || i == EP_FTMS || i == EP_TACX) {
+            want = online && ep_enabled(i) && (ep[i].conn == NO_LINK);
+        } else if (i == EP_HR) {
             bool pause_zero = ((cfg.hr_out_flags & HR_OUT_PAUSE_WHEN_ZERO) != 0) && (effective_hr_bpm() == 0);
-            if (!want_adv || pause_zero) {
-                if (ep[i].configured && ble_gap_ext_adv_active(i)) ble_gap_ext_adv_stop(i);
+            want = ep_enabled(i) && !pause_zero && (ep[i].conn == NO_LINK);
+        }
+        if (!want) {
+            release_adv(i);
+            continue;
+        }
+        if (ep[i].configured && ble_gap_ext_adv_active(i)) continue;
+        if (!ep[i].configured) {
+            int crc = configure(i);
+            if (crc) {
+                ESP_LOGW(TAG, "ADV CFG %d rc=%d", i, crc);
                 continue;
             }
         }
-        if (ep[i].conn != NO_LINK || !ep[i].configured || ble_gap_ext_adv_active(i)) continue;
         int rc = ble_gap_ext_adv_start(i, 0, 0);
-        const char *nm = i == 0 ? (cfg.ep0_name[0] ? cfg.ep0_name : cfg.trainer_name)
-                       : (i == 1 ? cfg.ctrl_name : (i == 2 ? "XXPRO-CFG" : cfg.hr_adv_name));
+        const char *nm = i == EP_ADMIN ? "XXPRO-CFG"
+                       : (i == EP_ZHIQI ? (cfg.ep0_name[0] ? cfg.ep0_name : cfg.trainer_name)
+                       : (i == EP_FTMS ? cfg.ctrl_name
+                       : (i == EP_TACX ? cfg.tacx_name : cfg.hr_adv_name)));
         ESP_LOGI(TAG, "ADV %d %s rc=%d", i, nm, rc);
     }
 }
 
 static void disconnect_downstream(void) {
-    for (int i = 0; i < 2; i++) {
+    static const int ds_eps[3] = { EP_ZHIQI, EP_FTMS, EP_TACX };
+    for (int k = 0; k < 3; k++) {
+        int i = ds_eps[k];
         if (ep[i].conn != NO_LINK) ble_gap_terminate(ep[i].conn, BLE_ERR_REM_USER_CONN_TERM);
     }
 }
@@ -590,8 +700,10 @@ static void stop_bridge_eps(void) {
     power_smooth_reset(&pwr_smooth);
     memset(&stats.raw, 0, sizeof(stats.raw));
     memset(&stats.out, 0, sizeof(stats.out));
-    for (int i = 0; i < 2; i++) {
-        if (ep[i].configured && ble_gap_ext_adv_active(i)) ble_gap_ext_adv_stop(i);
+    static const int ds_eps[3] = { EP_ZHIQI, EP_FTMS, EP_TACX };
+    for (int k = 0; k < 3; k++) {
+        int i = ds_eps[k];
+        release_adv(i);
         if (ep[i].conn != NO_LINK) ble_gap_terminate(ep[i].conn, BLE_ERR_REM_USER_CONN_TERM);
     }
 }
@@ -633,7 +745,7 @@ static void safety_unload_web_manual(const char *reason, bool force) {
 
 static int ftms_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
     enum endpoint id = role(c);
-    if ((id != VIEW && id != CONTROL) || !online) return BLE_ATT_ERR_UNLIKELY;
+    if ((id != VIEW && id != CONTROL && id != TACX_EP) || !online) return BLE_ATT_ERR_UNLIKELY;
     if (ctx->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
         uint16_t caps = trainer_is_live() ? policy.capabilities : 0x2008u;
@@ -691,16 +803,30 @@ static int csc_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
 static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
     if (ctx->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     uint16_t uuid = ble_uuid_u16(ctx->chr->uuid);
+    enum endpoint id = role(c);
     const char *s = NULL;
-    if (uuid == 0x2a29) s = "ThinkRider / XXPRO";
+    if (id == TACX_EP) {
+        if (uuid == 0x2a29) s = "Tacx";
+        else if (uuid == 0x2a24) {
+            const char *m = tacx_model_dis_str(cfg.tacx_model);
+            s = (m && m[0] == 'T') ? (m + 1) : m; // "2875" / "2980" / "8000"
+        }
+        else if (uuid == 0x2a25) s = "000001";
+        else if (uuid == 0x2a27) s = "2.0";
+        else if (uuid == 0x2a26) s = "4.10.0";
+    } else {
+        if (uuid == 0x2a29) s = "ThinkRider / XXPRO";
 #if CONFIG_IDF_TARGET_ESP32S3
-    else if (uuid == 0x2a24) s = "XXPRO-S3";
+        else if (uuid == 0x2a24) s = "XXPRO-S3";
 #elif CONFIG_IDF_TARGET_ESP32C3
-    else if (uuid == 0x2a24) s = "XXPRO-C3";
+        else if (uuid == 0x2a24) s = "XXPRO-C3";
 #else
-    else if (uuid == 0x2a24) s = "XXPRO";
+        else if (uuid == 0x2a24) s = "XXPRO";
 #endif
-    else if (uuid == 0x2a26) s = "3.9.4";
+        else if (uuid == 0x2a25) s = "000001";
+        else if (uuid == 0x2a27) s = "1.0";
+        else if (uuid == 0x2a26) s = "3.10.1";
+    }
     if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -724,9 +850,10 @@ static void handle_admin_cmd(const uint8_t *buf, size_t len) {
         hr_client_close();
         sync_ep_enable_state();
         sync_hrs_state();
-        configure(0);
-        configure(1);
-        configure(3);
+        release_adv(EP_ZHIQI);
+        release_adv(EP_FTMS);
+        release_adv(EP_TACX);
+        release_adv(EP_HR);
         ensure_online_state();
         advertise();
         bridge_log("CFG factory reset");
@@ -770,7 +897,7 @@ static void handle_admin_cmd(const uint8_t *buf, size_t len) {
         return;
     }
     if (cmd == 0x08) {
-        stats.frames = stats.tx[0] = stats.tx[1] = 0;
+        stats.frames = stats.tx[0] = stats.tx[1] = stats.tx_ep4 = 0;
         stats.drops = stats.requests = stats.ok = stats.errors = stats.merged = stats.disconnects = 0;
         stats.last_rtt_ms = 0;
         btn_event_count = 0;
@@ -942,13 +1069,13 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
         }
         if (ctx->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
             unsigned plen = OS_MBUF_PKTLEN(ctx->om);
-            if (plen != ADMIN_CONFIG_LEN && plen != 124u && plen != 100u && plen != 76u) {
+            if (plen != ADMIN_CONFIG_LEN && plen != 166u && plen != 144u && plen != 124u && plen != 100u && plen != 76u) {
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
             uint8_t raw[ADMIN_CONFIG_LEN];
             config_encode(&cfg, raw);
             if (os_mbuf_copydata(ctx->om, 0, plen, raw)) return BLE_ATT_ERR_UNLIKELY;
-            if (plen < ADMIN_CONFIG_LEN) {
+            if (plen < 144u) {
                 if (raw[3] & SYS_FLAG_EXPOSE_HRS) raw[124] |= (uint8_t)(HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1);
                 else raw[124] &= (uint8_t)~(HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1);
             }
@@ -960,12 +1087,17 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             bool name1_chg = strcmp(cfg.ctrl_name, next.ctrl_name) != 0;
             bool hr_name_chg = strcmp(cfg.hr_name, next.hr_name) != 0;
             bool hr_adv_chg = strcmp(cfg.hr_adv_name, next.hr_adv_name) != 0;
-            bool hr_out_chg = (cfg.hr_out_flags != next.hr_out_flags);
+            bool tacx_name_chg = strcmp(cfg.tacx_name, next.tacx_name) != 0;
+            bool tacx_en_chg = ((cfg.tacx_flags ^ next.tacx_flags) & TACX_FLAG_ENABLE) != 0;
+            bool tacx_model_chg = (cfg.tacx_model != next.tacx_model);
+            bool hr_out_chg = (cfg.hr_out_flags != next.hr_out_flags) ||
+                              (((cfg.tacx_flags ^ next.tacx_flags) & TACX_FLAG_EMBED_HR) != 0);
             bool ch2_ep0_chg = ((cfg.hr_out_flags ^ next.hr_out_flags) & HR_OUT_FTMS_EP0) != 0;
             bool ch2_ep1_chg = ((cfg.hr_out_flags ^ next.hr_out_flags) & HR_OUT_FTMS_EP1) != 0;
-            bool ep_en_chg = ((cfg.sys_flags ^ next.sys_flags) & (SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE)) != 0;
+            bool ep_en_chg = ((cfg.sys_flags ^ next.sys_flags) & (SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE)) != 0 || tacx_en_chg;
             bool leaving_web = (cfg.ctrl_mode == CTRL_MODE_WEB && next.ctrl_mode != CTRL_MODE_WEB);
             bool mode_chg = (cfg.ctrl_mode != next.ctrl_mode);
+            bool sim_mode_chg = (cfg.sim.mode != next.sim.mode);
 
             uint8_t prev_nvs[ADMIN_CONFIG_LEN], next_nvs[ADMIN_CONFIG_LEN];
             config_prepare_nvs(&cfg, prev_nvs);
@@ -981,37 +1113,39 @@ static int admin_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_c
             if (cfg.sim.power_smooth_s == 0) power_smooth_reset(&pwr_smooth);
             if (leaving_web) safety_unload_web_manual("released to app", false);
             else if (cfg.ctrl_mode == CTRL_MODE_WEB) web_manual_active = true;
-            else if (mode_chg) clear_control();
+            else if (mode_chg || sim_mode_chg) clear_control();
 
             if (!(cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) || cfg.sim.synth_hr_bpm >= 50) hr_client_close();
             if (hr_name_chg) hr_client_close();
             if (ep_en_chg) sync_ep_enable_state();
             if (hr_out_chg) sync_hrs_state();
             // Force downstream reconnect when channel 2 HRS visibility toggles so App re-discovers & subscribes 0x2A37
-            if (ch2_ep0_chg && ep[0].conn != NO_LINK) {
-                bridge_log("EP0 reconnect for HRS rediscovery");
-                ble_gap_terminate(ep[0].conn, BLE_ERR_REM_USER_CONN_TERM);
-            }
-            if (ch2_ep1_chg && ep[1].conn != NO_LINK) {
+            if (ch2_ep0_chg && ep[EP_ZHIQI].conn != NO_LINK) {
                 bridge_log("EP1 reconnect for HRS rediscovery");
-                ble_gap_terminate(ep[1].conn, BLE_ERR_REM_USER_CONN_TERM);
+                ble_gap_terminate(ep[EP_ZHIQI].conn, BLE_ERR_REM_USER_CONN_TERM);
             }
-            if (name0_chg || ep0_name_chg) configure(0);
+            if (ch2_ep1_chg && ep[EP_FTMS].conn != NO_LINK) {
+                bridge_log("EP2 reconnect for HRS rediscovery");
+                ble_gap_terminate(ep[EP_FTMS].conn, BLE_ERR_REM_USER_CONN_TERM);
+            }
+            if (name0_chg || ep0_name_chg) release_adv(EP_ZHIQI);
             if (name0_chg && (trainer_is_live() || trainer_joining())) trainer_close();
-            if (name1_chg) configure(1);
-            if (hr_adv_chg) configure(3);
+            if (name1_chg) release_adv(EP_FTMS);
+            if (tacx_name_chg || tacx_model_chg) release_adv(EP_TACX);
+            if (hr_adv_chg) release_adv(EP_HR);
             ensure_online_state();
             advertise();
             if ((cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) && hr_has_target() && cfg.sim.synth_hr_bpm < 50 && !hr_client_joining()) {
                 trainer_scan();
             }
             if (hr_name_chg) log_hr_history();
-            bridge_log("CFG mode=%u hrs=%u hrout=%02x ep0=%u ep1=%u sim=%u",
+            bridge_log("CFG mode=%u prio=%u>%u>%u ep1=%u ep2=%u ep3=%u ep4=%u sim=%u",
                        cfg.ctrl_mode,
-                       (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) ? 1u : 0u,
-                       cfg.hr_out_flags,
-                       ep_enabled(0) ? 1u : 0u,
-                       ep_enabled(1) ? 1u : 0u,
+                       cfg.ctrl_prio[0], cfg.ctrl_prio[1], cfg.ctrl_prio[2],
+                       ep_enabled(EP_ZHIQI) ? 1u : 0u,
+                       ep_enabled(EP_FTMS) ? 1u : 0u,
+                       ep_enabled(EP_TACX) ? 1u : 0u,
+                       ep_enabled(EP_HR) ? 1u : 0u,
                        cfg.sim.mode);
             return 0;
         }
@@ -1056,6 +1190,8 @@ static const struct ble_gatt_chr_def csc_chars[] = {
 static const struct ble_gatt_chr_def dis_chars[] = {
     CHR16(0x2a29, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
     CHR16(0x2a24, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    CHR16(0x2a25, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
+    CHR16(0x2a27, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
     CHR16(0x2a26, dis_access_cb, BLE_GATT_CHR_F_READ, NULL),
     {0}
 };
@@ -1089,46 +1225,101 @@ static const struct ble_gatt_chr_def hrs_chars[] = {
     {0}
 };
 
+static int fec_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctxt *ctx, void *arg) {
+    (void)arg;
+    enum endpoint id = role(c);
+    if (id != TACX_EP || !online || !ep_enabled(TACX_EP)) return BLE_ATT_ERR_UNLIKELY;
+    if (handle != fec_tx_h || ctx->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+
+    unsigned len = OS_MBUF_PKTLEN(ctx->om);
+    if (!len || len > 20) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    uint8_t raw[20];
+    if (os_mbuf_copydata(ctx->om, 0, len, raw)) return BLE_ATT_ERR_UNLIKELY;
+
+    char hx[44];
+    fmt_hex(raw, len, hx, sizeof(hx));
+    bridge_log("FEC RX len=%u %s", len, hx);
+
+    uint8_t ftms_cmd[7];
+    uint8_t ftms_len = 0;
+    uint8_t reply[TACX_FEC_FRAME_LEN];
+    uint8_t page = 0;
+    bool can_ctrl = (current_ctrl_ep() == EP_TACX);
+    tacx_rx_kind_t kind = tacx_fec_handle_rx(&tacx_fec, raw, len, cfg.tacx_model, can_ctrl,
+                                             ftms_cmd, &ftms_len, reply, &page);
+    if (kind == TACX_RX_SEND_PAGE) {
+        if (ep[EP_TACX].conn != NO_LINK && ep[EP_TACX].fec_notify) {
+            struct os_mbuf *m = ble_hs_mbuf_from_flat(reply, TACX_FEC_FRAME_LEN);
+            if (m) ble_gatts_notify_custom(ep[EP_TACX].conn, fec_rx_h, m);
+        }
+        bridge_log("FEC TX p=%02x", reply[4]);
+    } else if (kind == TACX_RX_FTMS_CMD && ftms_len > 0) {
+        if (can_ctrl) {
+            if (!policy.granted && ftms_cmd[0] != 0x00) {
+                uint8_t req0[1] = { 0x00 };
+                enqueue_cmd(EP_TACX, req0, 1);
+            }
+            enqueue_cmd(EP_TACX, ftms_cmd, ftms_len);
+        } else {
+            bridge_log("FEC IGN p=%02x (prio)", page);
+        }
+    } else if (kind == TACX_RX_UNKNOWN) {
+        bridge_log("FEC UNK p=%02x", page);
+    } else if (kind == TACX_RX_INVALID) {
+        bridge_log("FEC BAD len=%u", len);
+    }
+    return 0;
+}
+
+static const struct ble_gatt_chr_def fec_chars[] = {
+    { .uuid = TACX_FEC_UUID128(0xc2), .access_cb = fec_access_cb,
+      .flags = BLE_GATT_CHR_F_NOTIFY, .val_handle = &fec_rx_h },
+    { .uuid = TACX_FEC_UUID128(0xc3), .access_cb = fec_access_cb,
+      .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP, .val_handle = &fec_tx_h },
+    {0}
+};
+
 static const struct ble_gatt_svc_def services[] = {
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1826), .characteristics = ftms_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1818), .characteristics = cps_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1816), .characteristics = csc_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180d), .characteristics = hrs_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180a), .characteristics = dis_chars },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = TACX_FEC_UUID128(0xc1), .characteristics = fec_chars },
     { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = ADMIN_UUID128(0x00), .characteristics = admin_chars },
     {0}
 };
 
 static void bind_link(int i, uint16_t c) {
-    if (i < 0 || i > 3 || c == NO_LINK) return;
-    if (i < 2 && (!online || !ep_enabled(i))) { ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM); return; }
-    if (i == HR_EP && !ep_enabled(HR_EP)) { ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM); return; }
+    if (i < 0 || i > 4 || c == NO_LINK) return;
+    if ((i == EP_ZHIQI || i == EP_FTMS || i == EP_TACX) && (!online || !ep_enabled(i))) { ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM); return; }
+    if (i == EP_HR && !ep_enabled(EP_HR)) { ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM); return; }
     if (ep[i].conn == c) return;
-    if (ep[i].conn != NO_LINK || role(c) != UNKNOWN) {
+    if (ep[i].conn != NO_LINK || role(c) != EP_UNKNOWN) {
         ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
         return;
     }
     ep[i].conn = c;
-    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].cps_notify = ep[i].csc_notify = ep[i].hr_notify = false;
+    ep[i].notify = ep[i].status = ep[i].indicate = ep[i].cps_notify = ep[i].csc_notify = ep[i].hr_notify = ep[i].fec_notify = false;
     ep[i].admin_state = ep[i].admin_cmd = ep[i].admin_log = false;
-    if (i == ADMIN) admin_hb_ms = millis();
+    if (i == EP_ADMIN) admin_hb_ms = millis();
     bridge_log("LINK ep=%d h=%u", i, c);
 }
 
 static int gap_cb(struct ble_gap_event *e, void *arg) {
     struct endpoint_state *p = arg;
-    int i = p == &ep[0] ? 0 : (p == &ep[1] ? 1 : (p == &ep[2] ? 2 : (p == &ep[3] ? 3 : -1)));
+    int i = p == &ep[0] ? 0 : (p == &ep[1] ? 1 : (p == &ep[2] ? 2 : (p == &ep[3] ? 3 : (p == &ep[4] ? 4 : -1))));
     switch (e->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (!e->connect.status) {
             uint16_t c = e->connect.conn_handle;
             struct ble_gap_conn_desc desc;
-            if (i < 0 || (i < 2 && (!online || !ep_enabled(i))) || (i == HR_EP && !ep_enabled(HR_EP))) {
+            if (i < 0 || ((i == EP_ZHIQI || i == EP_FTMS || i == EP_TACX) && (!online || !ep_enabled(i))) || (i == EP_HR && !ep_enabled(EP_HR))) {
                 ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
                 break;
             }
             if (!ble_gap_conn_find(c, &desc)) {
-                for (int j = 0; j < 4; j++) {
+                for (int j = 0; j < 5; j++) {
                     if (!memcmp(desc.our_ota_addr.val, ep[j].addr.val, 6)) {
                         if (i != j) { ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM); return 0; }
                         break;
@@ -1136,6 +1327,7 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
                 }
             }
             bind_link(i, c);
+            if (ep[i].conn == c) release_adv(i);
         }
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -1146,18 +1338,17 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         enum endpoint id = role(e->disconnect.conn.conn_handle);
         if (id == UNKNOWN) break;
         ep[id].conn = NO_LINK;
-        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].cps_notify = ep[id].csc_notify = ep[id].hr_notify = false;
+        ep[id].notify = ep[id].status = ep[id].indicate = ep[id].cps_notify = ep[id].csc_notify = ep[id].hr_notify = ep[id].fec_notify = false;
         ep[id].admin_state = ep[id].admin_cmd = ep[id].admin_log = false;
         bridge_log("DISC ep=%d r=%d", id, e->disconnect.reason);
-        if (id == VIEW || id == CONTROL) {
+        if (id == EP_ZHIQI || id == EP_FTMS || id == EP_TACX) {
             uint8_t disc_owner = endpoint_to_owner(id);
             bool owned = !web_manual_active &&
                 ((policy.granted && policy.owner == disc_owner) || (active.n && active.src == (uint8_t)id));
             if (owned) {
                 clear_control();
-                if (trainer_is_live()) trainer_close();
             }
-        } else if (id == ADMIN) {
+        } else if (id == EP_ADMIN) {
             replay_rem = 0;
             if (ble_dump_active) {
                 log_store_iter_close(&ble_dump_iter);
@@ -1186,6 +1377,9 @@ static int gap_cb(struct ble_gap_event *e, void *arg) {
         } else if (ah == hr_h && ep_hr_service_allowed(id)) {
             ep[id].hr_notify = e->subscribe.cur_notify;
             bridge_log("SUB ep=%d hr=%d", id, ep[id].hr_notify);
+        } else if (ah == fec_rx_h && id == TACX_EP) {
+            ep[id].fec_notify = e->subscribe.cur_notify;
+            bridge_log("SUB ep=%d fec=%d", id, ep[id].fec_notify);
         }
         else if (ah == admin_state_h) ep[id].admin_state = e->subscribe.cur_notify;
         else if (ah == admin_cmd_h) ep[id].admin_cmd = e->subscribe.cur_notify;
@@ -1216,7 +1410,7 @@ void bridge_online(void) {
     stats.mode = stats.target = stats.res_level = 0;
     stats.grade = 0;
     bridge_log("LIVE FTMS caps=%04x lo=%u hi=%u", policy.capabilities, policy.lo, policy.hi);
-    if (!cfg.ep0_name[0] && name_has_wildcard(cfg.trainer_name) && trainer_live_name()[0]) configure(0);
+    if (!cfg.ep0_name[0] && name_has_wildcard(cfg.trainer_name) && trainer_live_name()[0]) release_adv(EP_ZHIQI);
     advertise();
 }
 
@@ -1238,7 +1432,7 @@ static void send_ftms_data_to_ep(int i, const bike_sample_t *raw, uint32_t seq) 
     bike_sample_t out_s;
     uint8_t pkt[9];
     size_t plen = transform_bike_data(&cfg, (enum endpoint)i, raw, seq, &out_s, pkt);
-    if (i == CONTROL || !(cfg.sim.scope & 0x02u)) stats.out = out_s;
+    if (i == EP_FTMS || (i == EP_ZHIQI && !(cfg.sim.scope & 0x02u))) stats.out = out_s;
     if (ep[i].conn == NO_LINK || !ep[i].notify) return;
     struct os_mbuf *m = ble_hs_mbuf_from_flat(pkt, (uint16_t)plen);
     int rc = m ? ble_gatts_notify_custom(ep[i].conn, data_h, m) : BLE_HS_ENOMEM;
@@ -1248,8 +1442,12 @@ static void send_ftms_data_to_ep(int i, const bike_sample_t *raw, uint32_t seq) 
             stats.last_warn = millis();
             bridge_log("WARN notify ep=%d rc=%d", i, rc);
         }
-    } else {
-        stats.tx[i]++;
+    } else if (i == EP_ZHIQI) {
+        stats.tx[0]++;
+    } else if (i == EP_FTMS) {
+        stats.tx[1]++;
+    } else if (i == EP_TACX) {
+        stats.tx_ep4++;
     }
 }
 
@@ -1268,9 +1466,13 @@ void bridge_bike_data(const bike_sample_t *sample) {
     bike_sample_t smoothed = stats.raw;
     smoothed.watts = power_smooth_push(&pwr_smooth, stats.raw.watts, cfg.sim.power_smooth_s);
 
-    for (int i = 0; i < 2; i++) {
-        bool is_synth = (cfg.sim.mode == SIM_SYNTHETIC) && ((cfg.sim.scope & (1u << i)) != 0);
+    static const int data_eps[3] = { VIEW, CONTROL, TACX_EP };
+    for (int k = 0; k < 3; k++) {
+        int i = data_eps[k];
+        uint8_t scope_bit = (i == VIEW) ? 0x01u : (i == CONTROL ? 0x02u : 0x04u);
+        bool is_synth = (cfg.sim.mode == SIM_SYNTHETIC) && ((cfg.sim.scope & scope_bit) != 0);
         if (is_synth) continue; // handled by 4 Hz synthetic generator
+        if (i == TACX_EP && !ep_enabled(TACX_EP)) continue;
         send_ftms_data_to_ep(i, &smoothed, stats.frames);
     }
 }
@@ -1283,7 +1485,9 @@ void bridge_notify(bool status, const uint8_t *raw, size_t len) {
         return;
     }
 
-    for (int i = 0; i < 2; i++) {
+    static const int st_eps[3] = { VIEW, CONTROL, TACX_EP };
+    for (int k = 0; k < 3; k++) {
+        int i = st_eps[k];
         if (ep[i].conn == NO_LINK || !ep[i].status) continue;
         struct os_mbuf *m = ble_hs_mbuf_from_flat(raw, (uint16_t)len);
         int rc = m ? ble_gatts_notify_custom(ep[i].conn, status_h, m) : BLE_HS_ENOMEM;
@@ -1292,7 +1496,7 @@ void bridge_notify(bool status, const uint8_t *raw, size_t len) {
 }
 
 static void respond_control_ep(enum endpoint ep_id, const uint8_t *v) {
-    if (ep_id != VIEW && ep_id != CONTROL) return;
+    if (ep_id != VIEW && ep_id != CONTROL && ep_id != TACX_EP) return;
     if (ep[ep_id].conn == NO_LINK || !ep[ep_id].indicate) return;
     struct os_mbuf *m = ble_hs_mbuf_from_flat(v, 3);
     indicating = millis();
@@ -1350,7 +1554,7 @@ void bridge_reply(const uint8_t *raw, size_t n) {
         policy.owner = OWNER_NONE;
     }
     active.n = 0;
-    if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, raw);
+    if (src == VIEW || src == CONTROL || src == TACX_EP) respond_control_ep((enum endpoint)src, raw);
 }
 
 static void update_light(void) {
@@ -1371,7 +1575,8 @@ static void update_light(void) {
     }
 #endif
     unsigned subs = 0;
-    for (int i = 0; i < 2; i++) if (ep[i].conn != NO_LINK && ep[i].notify) subs |= 1u << i;
+    if (ep[EP_ZHIQI].conn != NO_LINK && ep[EP_ZHIQI].notify) subs |= 1u;
+    if (ep[EP_FTMS].conn != NO_LINK && ep[EP_FTMS].notify) subs |= 2u;
     bool stale = trainer_is_live() && stats.last && now - stats.last >= 1500;
 #ifdef LIGHT_MONO
     static int64_t next_log;
@@ -1472,22 +1677,47 @@ static void tick(struct ble_npl_event *event) {
             uint8_t strap_bpm = hr_client_bpm();
             if (strap_bpm > 0) base.hr_bpm = strap_bpm;
         }
-        for (int i = 0; i < 2; i++) {
-            if ((cfg.sim.scope & (1u << i)) != 0) {
+        static const int synth_eps[3] = { VIEW, CONTROL, TACX_EP };
+        for (int k = 0; k < 3; k++) {
+            int i = synth_eps[k];
+            uint8_t scope_bit = (i == VIEW) ? 0x01u : (i == CONTROL ? 0x02u : 0x04u);
+            if ((cfg.sim.scope & scope_bit) != 0) {
+                if (i == TACX_EP && !ep_enabled(TACX_EP)) continue;
                 send_ftms_data_to_ep(i, &base, sim_seq);
             }
         }
     }
 
-    // 1 Hz BLE Heart Rate Service (0x180D / 0x2A37) notify to allowed endpoints (EP0, EP1, EP3)
+    // 4 Hz Tacx FE-C over BLE notify (EP4 only)
+    static int64_t next_fec_4hz;
+    if (online && ep_enabled(TACX_EP) && ep[TACX_EP].conn != NO_LINK && ep[TACX_EP].fec_notify && now >= next_fec_4hz) {
+        next_fec_4hz = now + 250;
+        bike_sample_t base = stats.raw;
+        if (cfg.sys_flags & SYS_FLAG_EXPOSE_HRS) {
+            uint8_t strap_bpm = hr_client_bpm();
+            if (strap_bpm > 0) base.hr_bpm = strap_bpm;
+        }
+        bike_sample_t out_s;
+        uint8_t dummy_pkt[9];
+        transform_bike_data(&cfg, TACX_EP, &base, sim_seq, &out_s, dummy_pkt);
+        tacx_fec_step(&tacx_fec, &out_s, 250u);
+        uint8_t frame[TACX_FEC_FRAME_LEN];
+        tacx_fec_build_next_tx(&tacx_fec, &out_s, cfg.tacx_model, frame);
+        struct os_mbuf *m = ble_hs_mbuf_from_flat(frame, TACX_FEC_FRAME_LEN);
+        int rc = m ? ble_gatts_notify_custom(ep[TACX_EP].conn, fec_rx_h, m) : BLE_HS_ENOMEM;
+        if (rc) stats.drops++;
+        else stats.tx_ep4++;
+    }
+
+    // 1 Hz BLE Heart Rate Service (0x180D / 0x2A37) notify to allowed endpoints (EP0, EP1, EP3, EP4)
     static int64_t next_hr_1hz;
     if (now >= next_hr_1hz) {
         next_hr_1hz = now + 1000;
         uint8_t bpm = effective_hr_bpm();
         if (bpm > 0) {
-            static const int hr_eps[3] = { VIEW, CONTROL, HR_EP };
+            static const int hr_eps[4] = { VIEW, CONTROL, HR_EP, TACX_EP };
             uint8_t hr_pkt[2] = { 0x06, bpm }; // Sensor contact supported & detected
-            for (int k = 0; k < 3; k++) {
+            for (int k = 0; k < 4; k++) {
                 int ei = hr_eps[k];
                 if (ep_hr_service_allowed((enum endpoint)ei) && ep[ei].conn != NO_LINK && ep[ei].hr_notify) {
                     struct os_mbuf *m = ble_hs_mbuf_from_flat(hr_pkt, sizeof(hr_pkt));
@@ -1497,26 +1727,35 @@ static void tick(struct ble_npl_event *event) {
         }
     }
 
-    // 1 Hz BLE Cycling Power Service (0x1818) & CSC (0x1816) (EP0/EP1 only; 0x180D isolated to EP3)
+    // 1 Hz BLE Cycling Power Service (0x1818) & CSC (0x1816) (EP0/EP1/EP4; 0x180D isolated)
     static int64_t next_1hz;
     if (online && now >= next_1hz) {
         next_1hz = now + 1000;
-        bool any_cps = (ep[0].conn != NO_LINK && ep[0].cps_notify) || (ep[1].conn != NO_LINK && ep[1].cps_notify);
+        static const int pwr_eps[3] = { VIEW, CONTROL, TACX_EP };
+        bool any_cps = false;
+        for (int k = 0; k < 3; k++) {
+            if (ep[pwr_eps[k]].conn != NO_LINK && ep[pwr_eps[k]].cps_notify) any_cps = true;
+        }
         if (any_cps) {
             uint8_t cps_pkt[8];
             pack_cps_measurement(&cps_state, stats.out.watts, stats.out.rpm2, 1000, cps_pkt);
-            for (int i = 0; i < 2; i++) {
+            for (int k = 0; k < 3; k++) {
+                int i = pwr_eps[k];
                 if (ep[i].conn != NO_LINK && ep[i].cps_notify) {
                     struct os_mbuf *m = ble_hs_mbuf_from_flat(cps_pkt, sizeof(cps_pkt));
                     if (m) ble_gatts_notify_custom(ep[i].conn, cps_h, m);
                 }
             }
         }
-        bool any_csc = (ep[0].conn != NO_LINK && ep[0].csc_notify) || (ep[1].conn != NO_LINK && ep[1].csc_notify);
+        bool any_csc = false;
+        for (int k = 0; k < 3; k++) {
+            if (ep[pwr_eps[k]].conn != NO_LINK && ep[pwr_eps[k]].csc_notify) any_csc = true;
+        }
         if (any_csc) {
             uint8_t csc_pkt[11];
             pack_csc_measurement(&csc_state, stats.out.speed100, stats.out.rpm2, 1000, csc_pkt);
-            for (int i = 0; i < 2; i++) {
+            for (int k = 0; k < 3; k++) {
+                int i = pwr_eps[k];
                 if (ep[i].conn != NO_LINK && ep[i].csc_notify) {
                     struct os_mbuf *m = ble_hs_mbuf_from_flat(csc_pkt, sizeof(csc_pkt));
                     if (m) ble_gatts_notify_custom(ep[i].conn, csc_h, m);
@@ -1528,8 +1767,8 @@ static void tick(struct ble_npl_event *event) {
         uint8_t mode_code = (stats.mode == 5) ? 1u : ((stats.mode == 17) ? 2u : ((stats.mode == 4) ? 3u : 0u));
         uint8_t sf = (uint8_t)(mode_code << LOG_SF_MODE_SHIFT);
         if (live) sf |= LOG_SF_LIVE;
-        if (ep[0].conn != NO_LINK && ep[0].notify) sf |= LOG_SF_EP0_SUB;
-        if (ep[1].conn != NO_LINK && ep[1].notify) sf |= LOG_SF_EP1_SUB;
+        if (ep[EP_ZHIQI].conn != NO_LINK && ep[EP_ZHIQI].notify) sf |= LOG_SF_EP0_SUB;
+        if (ep[EP_FTMS].conn != NO_LINK && ep[EP_FTMS].notify) sf |= LOG_SF_EP1_SUB;
         if (live && stats.last && (now - stats.last >= 1500)) sf |= LOG_SF_STALE;
         if (web_manual_active) sf |= LOG_SF_WEB_MANUAL;
         log_sample_t ls = {
@@ -1603,15 +1842,18 @@ static void tick(struct ble_npl_event *event) {
         next_rssi = now + 2000;
         cached_rssi[0] = trainer_rssi();
         cached_hr_rssi = hr_client_rssi();
-        for (int i = 0; i < 2; i++) {
-            int8_t r = -127;
-            if (ep[i].conn != NO_LINK && ble_gap_conn_rssi(ep[i].conn, &r) == 0) cached_rssi[i + 1] = r;
-            else cached_rssi[i + 1] = -127;
-        }
         {
+            int8_t r1 = -127, r2 = -127;
+            if (ep[EP_ZHIQI].conn != NO_LINK && ble_gap_conn_rssi(ep[EP_ZHIQI].conn, &r1) == 0) cached_rssi[1] = r1;
+            else cached_rssi[1] = -127;
+            if (ep[EP_FTMS].conn != NO_LINK && ble_gap_conn_rssi(ep[EP_FTMS].conn, &r2) == 0) cached_rssi[2] = r2;
+            else cached_rssi[2] = -127;
             int8_t r3 = -127;
-            if (ep[HR_EP].conn != NO_LINK && ble_gap_conn_rssi(ep[HR_EP].conn, &r3) == 0) cached_ep3_rssi = r3;
+            if (ep[EP_HR].conn != NO_LINK && ble_gap_conn_rssi(ep[EP_HR].conn, &r3) == 0) cached_ep3_rssi = r3;
             else cached_ep3_rssi = -127;
+            int8_t r4 = -127;
+            if (ep[EP_TACX].conn != NO_LINK && ble_gap_conn_rssi(ep[EP_TACX].conn, &r4) == 0) cached_ep4_rssi = r4;
+            else cached_ep4_rssi = -127;
         }
     }
 
@@ -1646,12 +1888,13 @@ static void tick(struct ble_npl_event *event) {
                 uint8_t reply[3] = { 128, active.raw[0], 4 };
                 uint8_t src = active.src;
                 active.n = 0;
-                if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, reply);
+                if (src == VIEW || src == CONTROL || src == TACX_EP) respond_control_ep((enum endpoint)src, reply);
                 ble_npl_callout_reset(&timer, ble_npl_time_ms_to_ticks32(40));
                 return;
             }
 
             policy_t eff_pol = policy;
+            eff_pol.owner = endpoint_to_owner(current_ctrl_ep());
             if (!trainer_is_live() && offline_sim_enabled()) {
                 eff_pol.capabilities = 0x200cu;
                 eff_pol.lo = 0;
@@ -1671,7 +1914,7 @@ static void tick(struct ble_npl_event *event) {
                 uint8_t reply[3] = { 128, active.raw[0], err };
                 uint8_t src = active.src;
                 active.n = 0;
-                if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, reply);
+                if (src == VIEW || src == CONTROL || src == TACX_EP) respond_control_ep((enum endpoint)src, reply);
             } else {
                 memcpy(active.raw, out_cmd, active.n);
                 if (clamped) bridge_log("CLAMP %s", hx);
@@ -1700,7 +1943,7 @@ static void tick(struct ble_npl_event *event) {
                     }
                     uint8_t src = active.src;
                     active.n = 0;
-                    if (src == VIEW || src == CONTROL) respond_control_ep((enum endpoint)src, reply);
+                    if (src == VIEW || src == CONTROL || src == TACX_EP) respond_control_ep((enum endpoint)src, reply);
                 }
             }
         }
@@ -1724,22 +1967,24 @@ static void on_sync(void) {
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_BT));
     memset(ep, 0, sizeof(ep));
-    static const uint8_t xor_mask[4] = { 0x5a, 0xa6, 0x3c, 0x91 };
-    for (int i = 0; i < 4; i++) {
+    static const uint8_t xor_mask[5] = { 0x3c, 0x5a, 0xa6, 0x6d, 0x91 };
+    for (int i = 0; i < 5; i++) {
         ep[i].conn = NO_LINK;
-        ep[i].addr.type = BLE_ADDR_RANDOM;
         for (int k = 0; k < 6; k++) ep[i].addr.val[k] = mac[5 - k];
-        ep[i].addr.val[5] |= 0xc0;
-        ep[i].addr.val[4] ^= xor_mask[i];
-        int rc = configure(i);
-        if (rc) {
-            show(cfg.led_level << 16);
-            ESP_LOGE(TAG, "Instance %d configuration failed: %d", i, rc);
-            return;
+        if (i == EP_TACX) {
+            ep[i].addr.type = BLE_ADDR_PUBLIC;
+        } else {
+            ep[i].addr.type = BLE_ADDR_RANDOM;
+            ep[i].addr.val[5] |= 0xc0;
+            ep[i].addr.val[4] ^= xor_mask[i];
         }
     }
+    uint32_t serial_num = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) |
+                          ((uint32_t)mac[4] << 8) | (uint32_t)mac[5];
+    tacx_fec_reset(&tacx_fec, serial_num);
     ble_gatts_find_svc(BLE_UUID16_DECLARE(0x180d), &hrs_svc_h);
     sync_hrs_state();
+    sync_ep_enable_state();
     trainer_reset();
     hr_client_reset();
     advertise(); // Start ADMIN endpoint immediately on boot
@@ -1791,7 +2036,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.9.4 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.10.1 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();

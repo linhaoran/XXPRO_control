@@ -15,7 +15,7 @@
       <img src="./icon.svg" alt="XXPRO">
       <div>
         <h1>XX PRO 骑行台控制台</h1>
-        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.9.4</small>
+        <small id="subTitle">Web Bluetooth · ESP32-C3 / S3 · v3.10.1</small>
       </div>
     </div>
     <div class="top-actions">
@@ -158,12 +158,13 @@
           </div>
           <div class="flow-arrow">→</div>
           <div class="flow-node">
-            <strong>下行广播与连接</strong>
-            <span id="flowDnEp0" class="flow-chip off">EP0: 离线</span>
-            <span id="flowDnEp1" class="flow-chip off">EP1: 离线</span>
-            <span id="flowDnEp2" class="flow-chip off">EP2: 未连接</span>
-            <span id="flowDnEp3" class="flow-chip off">EP3: 已关闭</span>
-            <span id="flowDnCh2" class="flow-chip off">通道②: 已关闭</span>
+            <strong>下行广播与连接（EP0–EP4）</strong>
+            <span id="flowDnEp2" class="flow-chip off">EP0: 未连</span>
+            <span id="flowDnEp0" class="flow-chip off">EP1: 离线</span>
+            <span id="flowDnEp1" class="flow-chip off">EP2: 离线</span>
+            <span id="flowDnEp4" class="flow-chip off">EP3: 关闭</span>
+            <span id="flowDnEp3" class="flow-chip off">EP4: 关闭</span>
+            <span id="flowDnCh2" class="flow-chip off">通道②: 关闭</span>
           </div>
         </div>
       </div>
@@ -224,54 +225,69 @@
       </div>
 
       <div class="card">
-        <h2>下行信号状态（Downstream · EP0–EP3）</h2>
+        <h2>下行信号状态（Downstream · EP0–EP4）</h2>
         <div class="status-ep-grid">
+          <div class="status-ep-card" id="cardDnEp2">
+            <div class="status-card-head">
+              <strong>EP0 · 控制台 (XXPRO-CFG)</strong>
+              <span id="dnEp2Badge" class="badge ok">常驻</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>广播名</span><b>XXPRO-CFG</b></div>
+              <div class="kv"><span>控制台连接</span><b id="dnEp2Conn">未连接</b></div>
+              <div class="kv"><span>协议版本</span><b>Cfg 169B / St 82B</b></div>
+              <div class="kv"><span>丢包 / 按键事件</span><b id="dnEp2Err">0 / 0</b></div>
+            </div>
+          </div>
+
           <div class="status-ep-card" id="cardDnEp0">
             <div class="status-card-head">
-              <strong>EP0 · 镜像观察端 (智骑/码表)</strong>
+              <strong>EP1 · 智骑规范 / 透传 (Think XX01)</strong>
               <span id="dnEp0Badge" class="badge">离线</span>
             </div>
             <div class="stat-kv">
               <div class="kv"><span>生效广播名</span><b id="dnEp0Name">—</b></div>
               <div class="kv"><span>广播 / 连接 / 订阅</span><b id="dnEp0State">停 / 断 / 否</b></div>
               <div class="kv"><span>信号 RSSI</span><b id="dnEp0Rssi">—</b></div>
-              <div class="kv"><span>转发帧 tx0</span><b id="dnEp0Tx">0</b></div>
-              <div class="kv"><span>控阻权限</span><b id="dnEp0Ctrl">只读</b></div>
+              <div class="kv"><span>转发帧 tx1</span><b id="dnEp0Tx">0</b></div>
+              <div class="kv"><span>控阻权限</span><b id="dnEp0Ctrl">优先级</b></div>
               <div class="kv"><span>心率通道 ②</span><b id="dnEp0Hr">关闭</b></div>
             </div>
           </div>
 
           <div class="status-ep-card" id="cardDnEp1">
             <div class="status-card-head">
-              <strong>EP1 · 第三方控阻端 (MyWhoosh)</strong>
+              <strong>EP2 · FTMS 规范 (MyWhoosh / Zwift)</strong>
               <span id="dnEp1Badge" class="badge">离线</span>
             </div>
             <div class="stat-kv">
               <div class="kv"><span>生效广播名</span><b id="dnEp1Name">XXPRO-CTRL</b></div>
               <div class="kv"><span>广播 / 连接 / 订阅</span><b id="dnEp1State">停 / 断 / 否</b></div>
               <div class="kv"><span>信号 RSSI</span><b id="dnEp1Rssi">—</b></div>
-              <div class="kv"><span>转发帧 tx1</span><b id="dnEp1Tx">0</b></div>
-              <div class="kv"><span>控阻权限</span><b id="dnEp1Ctrl">可控</b></div>
+              <div class="kv"><span>转发帧 tx2</span><b id="dnEp1Tx">0</b></div>
+              <div class="kv"><span>控阻权限</span><b id="dnEp1Ctrl">优先级</b></div>
               <div class="kv"><span>心率通道 ②</span><b id="dnEp1Hr">关闭</b></div>
             </div>
           </div>
 
-          <div class="status-ep-card" id="cardDnEp2">
+          <div class="status-ep-card" id="cardDnEp4">
             <div class="status-card-head">
-              <strong>EP2 · Web 管理端 (XXPRO-CFG)</strong>
-              <span id="dnEp2Badge" class="badge ok">常驻</span>
+              <strong>EP3 · Tacx 规范 (FE-C over BLE)</strong>
+              <span id="dnEp4Badge" class="badge">已关闭</span>
             </div>
             <div class="stat-kv">
-              <div class="kv"><span>广播名</span><b>XXPRO-CFG</b></div>
-              <div class="kv"><span>控制台连接</span><b id="dnEp2Conn">未连接</b></div>
-              <div class="kv"><span>协议版本</span><b>Cfg 144B / St 76B</b></div>
-              <div class="kv"><span>丢包 / 按键事件</span><b id="dnEp2Err">0 / 0</b></div>
+              <div class="kv"><span>模拟型号 / 名</span><b id="dnEp4Name">Tacx Neo 2T 04014</b></div>
+              <div class="kv"><span>广播 / 连接 / 订阅</span><b id="dnEp4State">停 / 断 / 否</b></div>
+              <div class="kv"><span>信号 RSSI</span><b id="dnEp4Rssi">—</b></div>
+              <div class="kv"><span>FE-C 发帧 tx3</span><b id="dnEp4Tx">0</b></div>
+              <div class="kv"><span>控阻权限</span><b id="dnEp4Ctrl">优先级</b></div>
+              <div class="kv"><span>FE-C 隧道</span><b>6E40FEC1 (独立 MAC)</b></div>
             </div>
           </div>
 
           <div class="status-ep-card" id="cardDnEp3">
             <div class="status-card-head">
-              <strong>EP3 · 独立心率广播 (通道 ①)</strong>
+              <strong>EP4 · 独立心率广播 (通道 ①)</strong>
               <span id="dnEp3Badge" class="badge">已关闭</span>
             </div>
             <div class="stat-kv">
@@ -290,12 +306,12 @@
               <span id="dnCh2Badge" class="badge">已关闭</span>
             </div>
             <div class="stat-kv">
-              <div class="kv"><span>EP0 智骑嵌入</span><b id="dnCh2Ep0">关闭</b></div>
-              <div class="kv"><span>EP1 MyWhoosh 嵌入</span><b id="dnCh2Ep1">关闭</b></div>
+              <div class="kv"><span>EP1 智骑嵌入</span><b id="dnCh2Ep0">关闭</b></div>
+              <div class="kv"><span>EP2 FTMS 嵌入</span><b id="dnCh2Ep1">关闭</b></div>
               <div class="kv"><span>当前心率源</span><b id="dnCh2Src">无</b></div>
               <div class="kv"><span>实时透传心率</span><b id="dnCh2Bpm">—</b></div>
               <div class="kv"><span>HRS (0x2A37) 订阅</span><b id="dnCh2HrsSub">否</b></div>
-              <div class="kv"><span>通道 ① (EP3) 联动</span><b id="dnCh2Ep3Link">未启用</b></div>
+              <div class="kv"><span>通道 ① (EP4) 联动</span><b id="dnCh2Ep3Link">未启用</b></div>
             </div>
           </div>
         </div>
@@ -365,8 +381,8 @@
           <div class="ep-card">
             <div class="ep-head">
               <div>
-                <strong>EP0 · 镜像观察端</strong>
-                <small>智骑 App / 佳明表 / 码表（FTMS / CPS / CSC）</small>
+                <strong>EP1 · 智骑规范（透传）</strong>
+                <small>智骑 App / 佳明表 / 码表（镜像 31+25B 广播）</small>
               </div>
               <label class="ep-switch">
                 <input id="chkEp0Enable" type="checkbox" checked>
@@ -374,7 +390,7 @@
               </label>
             </div>
             <div class="field" style="margin:8px 0 6px">
-              <label>EP0 自定义广播名（留空同步上行目标）</label>
+              <label>EP1 自定义广播名（留空同步上行目标）</label>
               <input id="inEp0Name" type="text" maxlength="22" placeholder="留空 = 自动与上行目标同步">
             </div>
             <div class="ep-meta">当前生效：<code id="ep0EffName">Think XX01-1004014</code></div>
@@ -384,8 +400,8 @@
           <div class="ep-card">
             <div class="ep-head">
               <div>
-                <strong>EP1 · 第三方控阻端</strong>
-                <small>MyWhoosh / Zwift 等控阻骑行 App</small>
+                <strong>EP2 · FTMS 规范</strong>
+                <small>MyWhoosh / Zwift 等标准 FTMS 控阻骑行 App</small>
               </div>
               <label class="ep-switch">
                 <input id="chkEp1Enable" type="checkbox" checked>
@@ -393,12 +409,41 @@
               </label>
             </div>
             <div class="field" style="margin:8px 0 6px">
-              <label>EP1 自定义广播名（1–19 字节 ASCII）</label>
+              <label>EP2 自定义广播名（1–19 字节 ASCII）</label>
               <input id="inCtrlName" type="text" maxlength="19" value="XXPRO-CTRL">
             </div>
-            <div class="ep-rule">建议与 EP0 不同以便在 App 列表里区分；EP2（<code>XXPRO-CFG</code>）为控制台常驻管理通道，不可关闭。</div>
+            <div class="ep-rule">建议与 EP1 不同以便在 App 列表里区分；EP0（<code>XXPRO-CFG</code>）为控制台常驻管理通道，不可关闭。</div>
+          </div>
+
+          <div class="ep-card">
+            <div class="ep-head">
+              <div>
+                <strong>EP3 · Tacx 规范 (FE-C over BLE)</strong>
+                <small>独立 MAC · 6E40FEC1 隧道 + FTMS/CPS/CSC</small>
+              </div>
+              <label class="ep-switch">
+                <input id="chkEp4Enable" type="checkbox">
+                <span>启用</span>
+              </label>
+            </div>
+            <div class="grid-2" style="margin:8px 0 6px">
+              <div class="field" style="margin-bottom:0">
+                <label>模拟 Tacx 型号预设</label>
+                <select id="inTacxModel">
+                  <option value="0">Tacx NEO 2T (T2875 · 推荐)</option>
+                  <option value="1">Tacx FLUX 2 (T2980)</option>
+                  <option value="2">Tacx NEO 3M (T8000 · 实验)</option>
+                </select>
+              </div>
+              <div class="field" style="margin-bottom:0">
+                <label>EP3 自定义广播名（主广播显示前 11 字节）</label>
+                <input id="inTacxName" type="text" maxlength="18" value="Tacx Neo 2T 04014">
+              </div>
+            </div>
+            <div class="ep-rule">主广播受 31B 限制仅显示前 11 字节（如 <code>Tacx Neo 2T</code>）；默认不嵌入心率，可在下方通道 ② 勾选「嵌入 EP3 Tacx」。</div>
           </div>
         </div>
+        <div id="epSlotWarn" class="ep-rule" style="display:none;color:var(--warn);margin-top:8px"></div>
       </div>
 
       <!-- Block 2: All-in-one Heart Rate Relay -->
@@ -442,11 +487,11 @@
           </div>
         </div>
 
-        <div class="ep-grid-2" style="margin-top:10px">
+        <div id="hrChannelsGrid" class="ep-grid-2" style="margin-top:10px">
           <div class="ep-card">
             <div class="ep-head">
               <div>
-                <strong>通道 ① · EP3 独立蓝牙心率广播</strong>
+                <strong>通道 ① · EP4 独立蓝牙心率广播</strong>
                 <small>仅暴露 0x180D，独立 MAC，彻底防 0 bpm 冲突</small>
               </div>
               <label class="ep-switch">
@@ -455,11 +500,11 @@
               </label>
             </div>
             <div class="field" style="margin:8px 0 6px">
-              <label>EP3 自定义广播名（1–18 字节 ASCII）</label>
+              <label>EP4 自定义广播名（1–18 字节 ASCII）</label>
               <input id="inHrAdvName" type="text" maxlength="18" value="XXPRO-HR">
             </div>
             <label class="toggle" style="margin-bottom:0">
-              <div><span>无有效心率时暂停 EP3 广播</span><small>摘下心率带或超时后隐藏空设备</small></div>
+              <div><span>无有效心率时暂停 EP4 广播</span><small>摘下心率带或超时后隐藏空设备</small></div>
               <input id="chkHrPauseZero" type="checkbox">
             </label>
           </div>
@@ -472,12 +517,16 @@
               </div>
             </div>
             <label class="toggle">
-              <div><span>嵌入 EP0 智骑 / 码表</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
+              <div><span>嵌入 EP1 智骑 / 码表</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
               <input id="chkHrFtmsEp0" type="checkbox">
             </label>
-            <label class="toggle" style="margin-bottom:0">
-              <div><span>嵌入 EP1 MyWhoosh</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
+            <label class="toggle">
+              <div><span>嵌入 EP2 FTMS (MyWhoosh)</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
               <input id="chkHrFtmsEp1" type="checkbox">
+            </label>
+            <label class="toggle" style="margin-bottom:0">
+              <div><span>嵌入 EP3 Tacx (FE-C Page 16)</span><small>写入 FE-C Page 16 心率字节与 FTMS Bit 9（不联动通道 ①）</small></div>
+              <input id="chkHrTacx" type="checkbox">
             </label>
           </div>
         </div>
@@ -499,30 +548,17 @@
 
       <!-- Block 3: Control Authority & Safety Limits -->
       <div class="card">
-        <h2>3. 控阻仲裁与安全限幅</h2>
-        <p class="hint">指定由 EP1（MyWhoosh）、EP0（智骑）、双端自动先到先得（Auto）、网页手动接管或全只读锁定控制骑行台阻力。</p>
-        <div class="choice-grid" id="ctrlModeChoices">
-          <button type="button" class="choice" data-val="0">
-            <strong>EP1 控阻（默认）</strong>
-            <small>仅 MyWhoosh / XXPRO-CTRL 控阻，智骑只读</small>
-          </button>
-          <button type="button" class="choice" data-val="4">
-            <strong>EP0 智骑控阻</strong>
-            <small>仅智骑 App 控阻，MyWhoosh 变为只读</small>
-          </button>
-          <button type="button" class="choice" data-val="1">
-            <strong>自动仲裁（Auto）</strong>
-            <small>EP0 与 EP1 先请求控制权者优先，断开释放</small>
-          </button>
-          <button type="button" class="choice" data-val="2">
-            <strong>网页手动接管</strong>
-            <small>锁定给本控制台，屏蔽所有 App 调阻</small>
-          </button>
-          <button type="button" class="choice" data-val="3">
-            <strong>全部只读锁定</strong>
-            <small>所有 App 仅接收数据，拒绝一切控制</small>
-          </button>
+        <h2>3. 控阻优先级仲裁与安全限幅</h2>
+        <p class="hint">拖拽（或点右侧 ↑/↓）调整信号控阻优先级。在「真实直通」和「真实缩放」模式下，系统自上而下选择<strong>第一个已启用且已连接</strong>的信号作为当前控阻源；「纯模拟发射」模式下由控制台（EP0）负责模拟。</p>
+        <div id="ctrlPrioList" class="prio-list"></div>
+        <div class="prio-meta-note">
+          <strong>EP0 · 控制台 (XXPRO-CFG)：</strong>独立管理通道，不参与优先级排列（仅在「纯模拟发射」或「骑行台直控」时接管）。<br>
+          <strong>EP4 · 独立心率 (XXPRO-HR)：</strong>仅广播 0x180D 心率数据，不参与控阻。
         </div>
+        <label class="toggle">
+          <div><span>全部只读锁定</span><small>开启后拒绝 EP1 / EP2 / EP3 的一切阻力控制指令</small></div>
+          <input id="chkCtrlLocked" type="checkbox">
+        </label>
         <div class="grid-2">
           <div class="field">
             <label>功率硬上限 (W) <b id="lblPowerMax">500 W</b></label>
@@ -574,14 +610,18 @@
             </button>
           </div>
 
-          <div class="grid-2" style="margin-bottom:8px">
+          <div class="grid-3" style="margin-bottom:8px">
             <label class="toggle">
-              <div><span>作用于 EP0（智骑 App）</span><small>控制模拟/缩放是否生效于 EP0</small></div>
+              <div><span>作用于 EP1（智骑规范）</span><small>控制模拟/缩放是否生效于 EP1</small></div>
               <input id="chkScope0" type="checkbox" checked>
             </label>
             <label class="toggle">
-              <div><span>作用于 EP1（MyWhoosh）</span><small>控制模拟/缩放是否生效于 EP1</small></div>
+              <div><span>作用于 EP2（FTMS 规范）</span><small>控制模拟/缩放是否生效于 EP2</small></div>
               <input id="chkScope1" type="checkbox" checked>
+            </label>
+            <label class="toggle">
+              <div><span>作用于 EP3（Tacx 规范）</span><small>控制模拟/缩放是否生效于 EP3</small></div>
+              <input id="chkScope4" type="checkbox" checked>
             </label>
           </div>
 

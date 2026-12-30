@@ -11,8 +11,15 @@ const ADMIN_LOG_UUID   = 'f0debc9a-7856-3412-7856-341278560004';
 
 const PROTO_VER = 1;
 const STATE_MIN_LEN = 64;
-const STATE_LEN = 76;
-const CFG_LEN = 144;
+const STATE_LEN = 82;
+const CFG_LEN = 169;
+
+const EP_ADMIN = 0;
+const EP_ZHIQI = 1;
+const EP_FTMS  = 2;
+const EP_TACX  = 3;
+const EP_HR    = 4;
+const DEFAULT_CTRL_PRIO = [EP_FTMS, EP_TACX, EP_ZHIQI];
 
 const SYS_FLAG_AUTO_RECONNECT = 0x01;
 const SYS_FLAG_MERGE_DUPS     = 0x02;
@@ -26,6 +33,14 @@ const HR_OUT_FTMS_EP0         = 0x02;
 const HR_OUT_FTMS_EP1         = 0x04;
 const HR_OUT_PAUSE_WHEN_ZERO  = 0x08;
 
+const TACX_FLAG_ENABLE        = 0x01;
+const TACX_FLAG_EMBED_HR      = 0x02;
+const TACX_MODELS = [
+  { id: 0, label: 'Tacx NEO 2T', dis: 'T2875', antId: 2875, defName: 'Tacx Neo 2T 04014' },
+  { id: 1, label: 'Tacx FLUX 2', dis: 'T2980', antId: 2980, defName: 'Tacx Flux 2 04014' },
+  { id: 2, label: 'Tacx NEO 3M', dis: 'T8000', antId: 2890, defName: 'Tacx Neo 3M 04014' }
+];
+
 const SIM_FLAG_JITTER         = 0x01;
 const SIM_FLAG_AUTO_SPEED     = 0x02;
 const SIM_FLAG_ERG_REV_SCALE  = 0x04;
@@ -33,7 +48,7 @@ const SIM_FLAG_OFFLINE_ALLOW  = 0x08;
 
 const CHIP_NAMES = { 0: 'ESP32', 1: 'ESP32-S3', 2: 'ESP32-C3' };
 const MODE_NAMES = { 0: '空闲', 4: '基础阻力', 5: 'ERG 定功率', 17: 'SIM 坡度' };
-const OWNER_NAMES = { 0: '无', 1: 'EP1 (MyWhoosh)', 2: '网页手动接管', 3: 'EP0 (智骑)' };
+const OWNER_NAMES = { 0: '无', 1: 'EP1 (智骑规范)', 2: 'EP2 (FTMS 规范)', 3: 'EP3 (Tacx 规范)', 4: 'EP0 (控制台)' };
 const RESET_REASONS = {
   0: '未知', 1: '上电复位', 2: '外部引脚', 3: '软件重启',
   4: '异常 Panic', 5: '中断 WDT', 6: '任务 WDT', 7: '其他 WDT',
@@ -61,7 +76,9 @@ function decodeState(dv) {
   const hasV32 = dv.byteLength >= 68;
   const hasV33 = dv.byteLength >= 72;
   const hasV38 = dv.byteLength >= 76;
+  const hasV310 = dv.byteLength >= 82;
   const f3 = hasV38 ? dv.getUint8(72) : 0;
+  const f4 = hasV310 ? dv.getUint8(76) : 0;
   return {
     ver: dv.getUint8(0),
     chip: dv.getUint8(1),
@@ -125,7 +142,13 @@ function decodeState(dv) {
     hrStale: !!(f3 & 0x80),
     hrRssi: hasV38 ? dv.getInt8(73) : -127,
     rawHrBpm: hasV38 ? dv.getUint8(74) : 0,
-    ep3Rssi: hasV38 ? dv.getInt8(75) : -127
+    ep3Rssi: hasV38 ? dv.getInt8(75) : -127,
+    ep4Adv: !!(f4 & 0x01),
+    ep4Conn: !!(f4 & 0x02),
+    ep4Sub: !!(f4 & 0x04),
+    ep4FecSub: !!(f4 & 0x08),
+    ep4Rssi: hasV310 ? dv.getInt8(77) : -127,
+    txEp4: hasV310 ? dv.getUint32(78, true) : 0
   };
 }
 
@@ -139,7 +162,7 @@ function defaultConfig() {
     staleTimeoutMs: 5000,
     ledLevel: 26,
     simMode: 0,
-    simScope: 3,
+    simScope: 7,
     simFlags: SIM_FLAG_AUTO_SPEED,
     synthPowerW: 150,
     synthCadenceRpm: 85,
@@ -155,8 +178,42 @@ function defaultConfig() {
     hrName: '',
     ep0Name: '',
     hrOutFlags: 0,
-    hrAdvName: 'XXPRO-HR'
+    hrAdvName: 'XXPRO-HR',
+    tacxFlags: 0,
+    tacxModel: 0,
+    tacxName: 'Tacx Neo 2T 04014',
+    ctrlPrio: [...DEFAULT_CTRL_PRIO]
   };
+}
+
+function sanitizeCtrlPrio(arr) {
+  if (!Array.isArray(arr) || arr.length !== 3) return [...DEFAULT_CTRL_PRIO];
+  const seen = new Set();
+  const out = [];
+  for (const x of arr) {
+    const v = Number(x);
+    if (v !== EP_ZHIQI && v !== EP_FTMS && v !== EP_TACX) return [...DEFAULT_CTRL_PRIO];
+    if (seen.has(v)) return [...DEFAULT_CTRL_PRIO];
+    seen.add(v);
+    out.push(v);
+  }
+  return out;
+}
+
+function resolveCtrlOwner(c, st) {
+  if (!c || c.ctrlMode === 3) return 0;
+  if (c.ctrlMode === 2 || (st && st.webManual)) return 4;
+  if (c.simMode === 2 && st && st.trainerLive) return 4;
+  const prio = sanitizeCtrlPrio(c.ctrlPrio);
+  const conn = {
+    [EP_ZHIQI]: !(c.sysFlags & SYS_FLAG_EP0_DISABLE) && !!(st && st.ep0Conn),
+    [EP_FTMS]: !(c.sysFlags & SYS_FLAG_EP1_DISABLE) && !!(st && st.ep1Conn),
+    [EP_TACX]: !!(c.tacxFlags & TACX_FLAG_ENABLE) && !!(st && st.ep4Conn)
+  };
+  for (const ep of prio) {
+    if (conn[ep]) return ep;
+  }
+  return 0;
 }
 
 function decodeConfig(dv) {
@@ -164,8 +221,15 @@ function decodeConfig(dv) {
   const u8 = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
   const sysFlags = dv.getUint8(3);
   const hasV39 = dv.byteLength >= 144;
+  const hasV310 = dv.byteLength >= 166;
+  const hasPrio = dv.byteLength >= 169;
+  let ctrlMode = dv.getUint8(1);
+  let ctrlPrio = hasPrio ? sanitizeCtrlPrio([dv.getUint8(166), dv.getUint8(167), dv.getUint8(168)]) : [...DEFAULT_CTRL_PRIO];
+  if (ctrlMode === 4) { ctrlMode = 0; ctrlPrio = [EP_ZHIQI, EP_FTMS, EP_TACX]; }
+  else if (ctrlMode === 5) { ctrlMode = 0; ctrlPrio = [EP_TACX, EP_FTMS, EP_ZHIQI]; }
+  else if (ctrlMode === 1 || ctrlMode > 3) { ctrlMode = 0; }
   return {
-    ctrlMode: dv.getUint8(1),
+    ctrlMode,
     limitAction: dv.getUint8(2),
     sysFlags,
     powerMax: dv.getUint16(4, true),
@@ -173,7 +237,7 @@ function decodeConfig(dv) {
     staleTimeoutMs: dv.getUint16(8, true),
     ledLevel: dv.getUint8(10),
     simMode: dv.getUint8(11),
-    simScope: dv.getUint8(12),
+    simScope: hasV310 ? dv.getUint8(12) : (dv.getUint8(12) | 0x04),
     simFlags: dv.getUint8(13),
     synthPowerW: dv.getUint16(14, true),
     synthCadenceRpm: dv.getUint16(16, true),
@@ -189,7 +253,11 @@ function decodeConfig(dv) {
     hrName: dv.byteLength >= 100 ? decodeFixedStr(u8, 76, 24) : '',
     ep0Name: dv.byteLength >= 124 ? decodeFixedStr(u8, 100, 24) : '',
     hrOutFlags: hasV39 ? dv.getUint8(124) : ((sysFlags & SYS_FLAG_EXPOSE_HRS) ? (HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1) : 0),
-    hrAdvName: hasV39 ? (decodeFixedStr(u8, 125, 19) || 'XXPRO-HR') : 'XXPRO-HR'
+    hrAdvName: hasV39 ? (decodeFixedStr(u8, 125, 19) || 'XXPRO-HR') : 'XXPRO-HR',
+    tacxFlags: hasV310 ? dv.getUint8(144) : 0,
+    tacxModel: hasV310 ? Math.min(2, dv.getUint8(145)) : 0,
+    tacxName: hasV310 ? (decodeFixedStr(u8, 146, 20) || 'Tacx Neo 2T 04014') : 'Tacx Neo 2T 04014',
+    ctrlPrio
   };
 }
 
@@ -223,6 +291,13 @@ function encodeConfig(c) {
   encodeFixedStr(u8, 100, 24, c.ep0Name || '');
   dv.setUint8(124, (c.hrOutFlags || 0) & 0x0f);
   encodeFixedStr(u8, 125, 19, c.hrAdvName || 'XXPRO-HR');
+  dv.setUint8(144, (c.tacxFlags || 0) & 0x03);
+  dv.setUint8(145, Math.min(2, c.tacxModel || 0));
+  encodeFixedStr(u8, 146, 20, c.tacxName || 'Tacx Neo 2T 04014');
+  const prio = sanitizeCtrlPrio(c.ctrlPrio);
+  dv.setUint8(166, prio[0]);
+  dv.setUint8(167, prio[1]);
+  dv.setUint8(168, prio[2]);
   return u8;
 }
 
@@ -681,6 +756,9 @@ if (typeof module !== 'undefined' && module.exports) {
     SYS_FLAG_AUTO_RECONNECT, SYS_FLAG_MERGE_DUPS, SYS_FLAG_PERSIST_SIM,
     SYS_FLAG_EXPOSE_HRS, SYS_FLAG_EP0_DISABLE, SYS_FLAG_EP1_DISABLE,
     HR_OUT_BLE_ADV, HR_OUT_FTMS_EP0, HR_OUT_FTMS_EP1, HR_OUT_PAUSE_WHEN_ZERO,
+    TACX_FLAG_ENABLE, TACX_FLAG_EMBED_HR, TACX_MODELS,
+    EP_ADMIN, EP_ZHIQI, EP_FTMS, EP_TACX, EP_HR, DEFAULT_CTRL_PRIO,
+    sanitizeCtrlPrio, resolveCtrlOwner,
     decodeState, decodeConfig, encodeConfig, defaultConfig,
     createSerialQueue, formatRssiText, formatCsvRow,
     parseWorkoutPlan, calcWorkoutMetrics, getPowerZone, parseZwoXml,
@@ -933,18 +1011,46 @@ if (typeof document !== 'undefined') {
     }
   }
 
+  function updateEpSlotWarn() {
+    const el = $('epSlotWarn');
+    if (!el) return;
+    const n = ($('chkEp0Enable') && $('chkEp0Enable').checked ? 1 : 0)
+            + ($('chkEp1Enable') && $('chkEp1Enable').checked ? 1 : 0)
+            + ($('chkEp4Enable') && $('chkEp4Enable').checked ? 1 : 0)
+            + ($('chkHrAdvEnable') && $('chkHrAdvEnable').checked ? 1 : 0);
+    if (n >= 4) {
+      el.textContent = '提示：EP1–EP4 全部同时启用时，ESP32-C3 受 10 个 BLE 活动槽位限制，可能在扫描/连接瞬间出现 rc=519，建议按需关闭暂不使用的端点。';
+      el.style.display = 'block';
+    } else {
+      el.textContent = '';
+      el.style.display = 'none';
+    }
+  }
+
   function updateHrUiState() {
     const hrsOn = $('chkExposeHrs') ? $('chkExposeHrs').checked : false;
     const simOn = $('chkSimHrEnable') ? $('chkSimHrEnable').checked : false;
+    const hrSrcOn = hrsOn || simOn;
     const body = $('hrPanelBody');
     if (body) {
       body.style.display = 'block';
       body.style.opacity = hrsOn ? '1' : '0.68';
     }
+    if (!hrSrcOn) {
+      if ($('chkHrAdvEnable')) $('chkHrAdvEnable').checked = false;
+      if ($('chkHrFtmsEp0')) $('chkHrFtmsEp0').checked = false;
+      if ($('chkHrFtmsEp1')) $('chkHrFtmsEp1').checked = false;
+      if ($('chkHrTacx')) $('chkHrTacx').checked = false;
+    }
+    for (const id of ['chkHrAdvEnable', 'inHrAdvName', 'chkHrPauseZero', 'chkHrFtmsEp0', 'chkHrFtmsEp1', 'chkHrTacx']) {
+      if ($(id)) $(id).disabled = !hrSrcOn;
+    }
+    if ($('hrChannelsGrid')) $('hrChannelsGrid').classList.toggle('is-disabled', !hrSrcOn);
     if ($('inSynthHr')) $('inSynthHr').disabled = !simOn;
     if ($('lblSynthHr')) {
       $('lblSynthHr').textContent = simOn ? `${$('inSynthHr').value} bpm` : '关闭';
     }
+    updateEpSlotWarn();
   }
 
   function setChip(id, text, cls) {
@@ -963,7 +1069,7 @@ if (typeof document !== 'undefined') {
 
   function renderStatusPage(st) {
     if (!$('tab-status')) return;
-    const ctrlLabels = { 0: 'EP1', 1: 'AUTO', 2: 'WEB', 3: 'LOCKED', 4: 'EP0' };
+    const ctrlLabels = { 0: '自动优先级', 1: '自动优先级', 2: 'EP0 控制台', 3: '全部只读锁定' };
     const simLabels = { 0: '真实直通', 1: '缩放/偏置', 2: '纯模拟发射' };
     const ep0Off = !!(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
     const ep1Off = !!(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
@@ -972,6 +1078,7 @@ if (typeof document !== 'undefined') {
     const ch1On = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
     const ch2Ep0 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
     const ch2Ep1 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
+    const ch2Tacx = !!(cfg.tacxFlags & TACX_FLAG_EMBED_HR);
     const pauseZero = !!(cfg.hrOutFlags & HR_OUT_PAUSE_WHEN_ZERO);
     const effHrBpm = simHrOn ? cfg.synthHrBpm : ((hrsOn && st && st.hrLive) ? st.rawHrBpm : 0);
     const hrSrcTxt = simHrOn ? `模拟 (${cfg.synthHrBpm} bpm)`
@@ -1000,15 +1107,23 @@ if (typeof document !== 'undefined') {
     setChip('flowUpHr', simHrOn ? `心率源: 模拟 ${cfg.synthHrBpm}` : (!hrsOn ? '心率源: 未启用' : (st.hrLive ? `心率源: ${st.rawHrBpm}bpm` : (st.hrStale ? '心率源: 超时' : '心率源: 搜索'))),
       simHrOn ? 'warn' : (!hrsOn ? 'off' : (st.hrLive ? 'ok' : (st.hrStale ? 'bad' : 'warn'))));
     setChip('flowEngineMode', `${simLabels[cfg.simMode] || '直通'}${cfg.simMode === 1 ? ` ${ (cfg.powerScalePct / 100).toFixed(2) }x` : ''}`, cfg.simMode === 0 ? 'ok' : 'warn');
-    setChip('flowEngineCtrl', `控阻: ${ctrlLabels[cfg.ctrlMode] || 'EP1'}`, st.webManual ? 'bad' : 'ok');
-    setChip('flowDnEp0', ep0Off ? 'EP0: 停用' : (st.ep0Conn ? (st.ep0Sub ? 'EP0: 推送中' : 'EP0: 已连') : (st.ep0Adv ? 'EP0: 广播中' : 'EP0: 离线')),
+    const prio = sanitizeCtrlPrio(cfg.ctrlPrio);
+    const activeOwner = st ? st.ctrlOwner : resolveCtrlOwner(cfg, st);
+    const ctrlLabel = cfg.ctrlMode === 3 ? '全部锁定'
+      : (cfg.ctrlMode === 2 ? 'EP0 手动'
+        : (cfg.simMode === 2 && st && st.trainerLive ? 'EP0 模拟' : `优先级 ${prio.map((x) => `EP${x}`).join('>')}`));
+    setChip('flowEngineCtrl', `控阻: ${ctrlLabel}`, (cfg.ctrlMode === 3 || cfg.ctrlMode === 2) ? 'bad' : 'ok');
+    setChip('flowDnEp2', demoMode ? 'EP0: 演示' : (chars.cfg ? 'EP0: 已连' : 'EP0: 未连'), (demoMode || chars.cfg) ? 'ok' : 'off');
+    setChip('flowDnEp0', ep0Off ? 'EP1: 停用' : (st.ep0Conn ? (st.ep0Sub ? 'EP1: 推送中' : 'EP1: 已连') : (st.ep0Adv ? 'EP1: 广播中' : 'EP1: 离线')),
       ep0Off ? 'off' : (st.ep0Sub ? 'ok' : (st.ep0Conn || st.ep0Adv ? 'warn' : 'off')));
-    setChip('flowDnEp1', ep1Off ? 'EP1: 停用' : (st.ep1Conn ? (st.ep1Sub ? 'EP1: 推送中' : 'EP1: 已连') : (st.ep1Adv ? 'EP1: 广播中' : 'EP1: 离线')),
+    setChip('flowDnEp1', ep1Off ? 'EP2: 停用' : (st.ep1Conn ? (st.ep1Sub ? 'EP2: 推送中' : 'EP2: 已连') : (st.ep1Adv ? 'EP2: 广播中' : 'EP2: 离线')),
       ep1Off ? 'off' : (st.ep1Sub ? 'ok' : (st.ep1Conn || st.ep1Adv ? 'warn' : 'off')));
-    setChip('flowDnEp2', demoMode ? 'EP2: 演示' : (chars.cfg ? 'EP2: 已连' : 'EP2: 未连'), (demoMode || chars.cfg) ? 'ok' : 'off');
-    setChip('flowDnEp3', !ch1On ? 'EP3: 关闭' : (st.ep3Sub ? `EP3: ${effHrBpm || '静默'}` : (st.ep3Conn ? 'EP3: 已连' : (st.ep3Adv ? 'EP3: 广播' : 'EP3: 暂停'))),
+    const ep4On = !!(cfg.tacxFlags & TACX_FLAG_ENABLE);
+    setChip('flowDnEp4', !ep4On ? 'EP3: 关闭' : ((st.ep4FecSub || st.ep4Sub) ? 'EP3: 推送中' : (st.ep4Conn ? 'EP3: 已连' : (st.ep4Adv ? 'EP3: 广播' : 'EP3: 待机'))),
+      !ep4On ? 'off' : ((st.ep4FecSub || st.ep4Sub) ? 'ok' : (st.ep4Conn || st.ep4Adv ? 'warn' : 'off')));
+    setChip('flowDnEp3', !ch1On ? 'EP4: 关闭' : (st.ep3Sub ? `EP4: ${effHrBpm || '静默'}` : (st.ep3Conn ? 'EP4: 已连' : (st.ep3Adv ? 'EP4: 广播' : 'EP4: 暂停'))),
       !ch1On ? 'off' : (st.ep3Sub && effHrBpm > 0 ? 'ok' : (st.ep3Conn || st.ep3Adv ? 'warn' : 'off')));
-    const ch2Any = ch2Ep0 || ch2Ep1;
+    const ch2Any = ch2Ep0 || ch2Ep1 || ch2Tacx;
     setChip('flowDnCh2', !ch2Any ? '通道②: 关闭' : (effHrBpm > 0 ? `通道②: ${effHrBpm}bpm` : '通道②: 静默'),
       !ch2Any ? 'off' : (effHrBpm > 0 ? 'ok' : 'warn'));
 
@@ -1047,7 +1162,7 @@ if (typeof document !== 'undefined') {
     if ($('upPolMode')) $('upPolMode').textContent = simLabels[cfg.simMode] || '真实直通';
     if ($('upPolScale')) $('upPolScale').textContent = `${(cfg.powerScalePct / 100).toFixed(2)}x / ${cfg.powerOffsetW >= 0 ? '+' : ''}${cfg.powerOffsetW}W`;
     if ($('upPolSmooth')) $('upPolSmooth').textContent = cfg.powerSmoothS > 0 ? `${cfg.powerSmoothS}s` : '关闭';
-    if ($('upPolCtrl')) $('upPolCtrl').textContent = `${ctrlLabels[cfg.ctrlMode] || 'EP1'} (${cfg.limitAction ? 'Clamp' : 'Reject'})`;
+    if ($('upPolCtrl')) $('upPolCtrl').textContent = `${ctrlLabel} (${cfg.limitAction ? 'Clamp' : 'Reject'})`;
     if ($('upPolLimit')) $('upPolLimit').textContent = `${cfg.powerMax}W / ±${(cfg.gradeLimit / 100).toFixed(1)}%`;
     if ($('upPolQ')) $('upPolQ').textContent = `${st.queueLen} / ${st.merged} / ${st.errors}`;
 
@@ -1059,7 +1174,7 @@ if (typeof document !== 'undefined') {
     if ($('dnEp0State')) $('dnEp0State').textContent = `${st.ep0Adv ? '播' : '停'} / ${st.ep0Conn ? '连' : '断'} / ${st.ep0Sub ? '是' : '否'}`;
     if ($('dnEp0Rssi')) $('dnEp0Rssi').textContent = formatRssiText(st.ep0Rssi).text;
     if ($('dnEp0Tx')) $('dnEp0Tx').textContent = String(st.txEp0);
-    if ($('dnEp0Ctrl')) $('dnEp0Ctrl').textContent = (cfg.ctrlMode === 4 || cfg.ctrlMode === 1) ? '可控' : '只读';
+    if ($('dnEp0Ctrl')) $('dnEp0Ctrl').textContent = activeOwner === EP_ZHIQI ? '★ 当前控阻' : (cfg.ctrlMode === 3 ? '已锁定' : `顺位 #${prio.indexOf(EP_ZHIQI) + 1}`);
     if ($('dnEp0Hr')) $('dnEp0Hr').textContent = ch2Ep0 ? (effHrBpm > 0 ? `嵌入 ${effHrBpm} bpm` : '待机 (8B 无心率)') : '关闭 (8B)';
 
     // Downstream EP1
@@ -1070,7 +1185,7 @@ if (typeof document !== 'undefined') {
     if ($('dnEp1State')) $('dnEp1State').textContent = `${st.ep1Adv ? '播' : '停'} / ${st.ep1Conn ? '连' : '断'} / ${st.ep1Sub ? '是' : '否'}`;
     if ($('dnEp1Rssi')) $('dnEp1Rssi').textContent = formatRssiText(st.ep1Rssi).text;
     if ($('dnEp1Tx')) $('dnEp1Tx').textContent = String(st.txEp1);
-    if ($('dnEp1Ctrl')) $('dnEp1Ctrl').textContent = (cfg.ctrlMode === 0 || cfg.ctrlMode === 1) ? '可控' : '只读';
+    if ($('dnEp1Ctrl')) $('dnEp1Ctrl').textContent = activeOwner === EP_FTMS ? '★ 当前控阻' : (cfg.ctrlMode === 3 ? '已锁定' : `顺位 #${prio.indexOf(EP_FTMS) + 1}`);
     if ($('dnEp1Hr')) $('dnEp1Hr').textContent = ch2Ep1 ? (effHrBpm > 0 ? `嵌入 ${effHrBpm} bpm` : '待机 (8B 无心率)') : '关闭 (8B)';
 
     // Downstream EP2
@@ -1088,6 +1203,18 @@ if (typeof document !== 'undefined') {
     if ($('dnEp3Rssi')) $('dnEp3Rssi').textContent = formatRssiText(st.ep3Rssi).text;
     if ($('dnEp3Bpm')) $('dnEp3Bpm').textContent = !ch1On ? '—' : (effHrBpm > 0 ? `${effHrBpm} bpm` : '静默 (无有效心率)');
     if ($('dnEp3Zero')) $('dnEp3Zero').textContent = pauseZero ? '静默 + 暂停广播' : '静默不推送';
+
+    // Downstream EP4 (Garmin Tacx FE-C over BLE)
+    setBadge('dnEp4Badge', !ep4On ? '已关闭' : ((st.ep4FecSub || st.ep4Sub) ? '推送中' : (st.ep4Conn ? '已连接' : (st.ep4Adv ? '广播中' : '待机'))),
+      !ep4On ? '' : ((st.ep4FecSub || st.ep4Sub) ? 'ok' : (st.ep4Conn || st.ep4Adv ? 'warn' : '')));
+    if ($('cardDnEp4')) $('cardDnEp4').className = 'status-ep-card' + (!ep4On ? ' off' : (st.ep4Conn || st.ep4FecSub || st.ep4Sub ? ' live' : ''));
+    const tModel = TACX_MODELS[cfg.tacxModel] || TACX_MODELS[0];
+    if ($('dnEp4Name')) $('dnEp4Name').textContent = `${tModel.dis} · ${cfg.tacxName || tModel.defName}`;
+    if ($('dnEp4State')) $('dnEp4State').textContent = `${st.ep4Adv ? '播' : '停'} / ${st.ep4Conn ? '连' : '断'} / ${(st.ep4FecSub || st.ep4Sub) ? '是' : '否'}`;
+    if ($('dnEp4Rssi')) $('dnEp4Rssi').textContent = formatRssiText(st.ep4Rssi).text;
+    if ($('dnEp4Tx')) $('dnEp4Tx').textContent = String(st.txEp4 || 0);
+    if ($('dnEp4Ctrl')) $('dnEp4Ctrl').textContent = activeOwner === EP_TACX ? '★ 当前控阻' : (cfg.ctrlMode === 3 ? '已锁定' : `顺位 #${prio.indexOf(EP_TACX) + 1}`);
+    renderCtrlPrioList(st);
 
     // Downstream Channel 2 (FTMS/HRS embedded HR monitoring card)
     setBadge('dnCh2Badge', !ch2Any ? '已关闭' : (effHrBpm > 0 ? '透传中' : '待机 (静默)'),
@@ -1460,7 +1587,8 @@ if (typeof document !== 'undefined') {
     $('mRawCad').textContent = (st.rawRpm2 / 2).toFixed(1);
     $('mOutSpd').textContent = (st.outSpeed100 / 100).toFixed(1);
     $('mRawSpd').textContent = (st.rawSpeed100 / 100).toFixed(1);
-    $('mOutHr').textContent = st.outHr > 0 ? st.outHr : '—';
+    const dispHr = st.outHr > 0 ? st.outHr : (((cfg.sysFlags & SYS_FLAG_EXPOSE_HRS) && st.hrLive && st.rawHrBpm > 0) ? st.rawHrBpm : 0);
+    $('mOutHr').textContent = dispHr > 0 ? dispHr : '—';
     $('mHrsSub').textContent = st.hrsSub ? '已订阅' : '否';
     $('mCpsSub').textContent = st.cpsSub ? '已订阅' : '否';
 
@@ -1524,8 +1652,117 @@ if (typeof document !== 'undefined') {
     });
   }
 
+  let dragPrioIdx = -1;
+  function renderCtrlPrioList(st) {
+    const box = $('ctrlPrioList');
+    if (!box) return;
+    const prio = sanitizeCtrlPrio(cfg.ctrlPrio);
+    const activeOwner = resolveCtrlOwner(cfg, st || lastState);
+    const meta = {
+      [EP_ZHIQI]: {
+        title: 'EP1 · 智骑规范（透传）',
+        sub: cfg.ep0Name || cfg.trainerName || 'Think XX01',
+        en: !(cfg.sysFlags & SYS_FLAG_EP0_DISABLE),
+        conn: !!(st && st.ep0Conn),
+        adv: !!(st && st.ep0Adv)
+      },
+      [EP_FTMS]: {
+        title: 'EP2 · FTMS 规范',
+        sub: cfg.ctrlName || 'XXPRO-CTRL',
+        en: !(cfg.sysFlags & SYS_FLAG_EP1_DISABLE),
+        conn: !!(st && st.ep1Conn),
+        adv: !!(st && st.ep1Adv)
+      },
+      [EP_TACX]: {
+        title: 'EP3 · Tacx 规范 (FE-C)',
+        sub: cfg.tacxName || 'Tacx Neo 2T 04014',
+        en: !!(cfg.tacxFlags & TACX_FLAG_ENABLE),
+        conn: !!(st && st.ep4Conn),
+        adv: !!(st && st.ep4Adv)
+      }
+    };
+    const movePrio = (from, to) => {
+      if (to < 0 || to >= prio.length || from === to) return;
+      const next = [...prio];
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item);
+      cfg.ctrlPrio = next;
+      markCfgDirty();
+      renderCtrlPrioList(lastState);
+      updateBanner();
+    };
+    box.innerHTML = '';
+    prio.forEach((ep, idx) => {
+      const m = meta[ep];
+      const isActive = (cfg.ctrlMode !== 3) && (activeOwner === ep);
+      const row = document.createElement('div');
+      row.className = 'prio-item' + (isActive ? ' is-active' : '') + (!m.en ? ' is-off' : '');
+      row.draggable = true;
+      row.dataset.ep = String(ep);
+      row.addEventListener('dragstart', () => { dragPrioIdx = idx; row.classList.add('dragging'); });
+      row.addEventListener('dragend', () => { dragPrioIdx = -1; row.classList.remove('dragging'); });
+      row.addEventListener('dragover', (e) => { if (e.preventDefault) e.preventDefault(); });
+      row.addEventListener('drop', (e) => {
+        if (e.preventDefault) e.preventDefault();
+        if (dragPrioIdx >= 0 && dragPrioIdx !== idx) movePrio(dragPrioIdx, idx);
+      });
+
+      const handle = document.createElement('span');
+      handle.className = 'prio-handle';
+      handle.textContent = '☰';
+
+      const rank = document.createElement('span');
+      rank.className = 'prio-rank';
+      rank.textContent = `#${idx + 1}`;
+
+      const info = document.createElement('div');
+      info.className = 'prio-info';
+      const title = document.createElement('strong');
+      title.textContent = m.title + ' ';
+      const stBadge = document.createElement('span');
+      stBadge.className = 'badge' + (!m.en ? '' : (m.conn ? ' ok' : (m.adv ? ' warn' : '')));
+      stBadge.textContent = !m.en ? '已停用' : (m.conn ? '已连接' : (m.adv ? '广播中' : '离线'));
+      title.appendChild(stBadge);
+      if (isActive) {
+        const ab = document.createElement('span');
+        ab.className = 'badge ok';
+        ab.textContent = '★ 当前控阻';
+        title.appendChild(ab);
+      }
+      const sub = document.createElement('small');
+      sub.textContent = m.sub;
+      info.appendChild(title);
+      info.appendChild(sub);
+
+      const btns = document.createElement('div');
+      btns.className = 'prio-btns';
+      const up = document.createElement('button');
+      up.type = 'button';
+      up.className = 'btn sm prio-up';
+      up.textContent = '↑';
+      up.disabled = idx === 0;
+      up.addEventListener('click', () => movePrio(idx, idx - 1));
+      const dn = document.createElement('button');
+      dn.type = 'button';
+      dn.className = 'btn sm prio-dn';
+      dn.textContent = '↓';
+      dn.disabled = idx === prio.length - 1;
+      dn.addEventListener('click', () => movePrio(idx, idx + 1));
+      btns.appendChild(up);
+      btns.appendChild(dn);
+
+      row.appendChild(handle);
+      row.appendChild(rank);
+      row.appendChild(info);
+      row.appendChild(btns);
+      box.appendChild(row);
+    });
+  }
+
   function renderConfigToUI() {
-    syncChoices('ctrlModeChoices', cfg.ctrlMode);
+    cfg.ctrlPrio = sanitizeCtrlPrio(cfg.ctrlPrio);
+    if ($('chkCtrlLocked')) $('chkCtrlLocked').checked = (cfg.ctrlMode === 3);
+    renderCtrlPrioList(lastState);
     syncChoices('simModeChoices', cfg.simMode);
 
     $('inPowerMax').value = cfg.powerMax;
@@ -1543,6 +1780,7 @@ if (typeof document !== 'undefined') {
     if ($('chkHrAdvEnable')) $('chkHrAdvEnable').checked = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
     if ($('chkHrFtmsEp0')) $('chkHrFtmsEp0').checked = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
     if ($('chkHrFtmsEp1')) $('chkHrFtmsEp1').checked = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
+    if ($('chkHrTacx')) $('chkHrTacx').checked = !!(cfg.tacxFlags & TACX_FLAG_EMBED_HR);
     if ($('chkHrPauseZero')) $('chkHrPauseZero').checked = !!(cfg.hrOutFlags & HR_OUT_PAUSE_WHEN_ZERO);
     if ($('inHrAdvName')) $('inHrAdvName').value = cfg.hrAdvName || 'XXPRO-HR';
     if ($('inEp0Name')) $('inEp0Name').value = cfg.ep0Name || '';
@@ -1550,6 +1788,10 @@ if (typeof document !== 'undefined') {
 
     $('chkScope0').checked = !!(cfg.simScope & 0x01);
     $('chkScope1').checked = !!(cfg.simScope & 0x02);
+    if ($('chkScope4')) $('chkScope4').checked = !!(cfg.simScope & 0x04);
+    if ($('chkEp4Enable')) $('chkEp4Enable').checked = !!(cfg.tacxFlags & TACX_FLAG_ENABLE);
+    if ($('inTacxModel')) $('inTacxModel').value = String(cfg.tacxModel || 0);
+    if ($('inTacxName')) $('inTacxName').value = cfg.tacxName || 'Tacx Neo 2T 04014';
     $('inSynthW').value = cfg.synthPowerW;
     $('lblSynthW').textContent = `${cfg.synthPowerW} W`;
     $('inSynthCad').value = cfg.synthCadenceRpm;
@@ -1626,7 +1868,7 @@ if (typeof document !== 'undefined') {
       ($('chkEp0Enable').checked ? 0 : SYS_FLAG_EP0_DISABLE) |
       ($('chkEp1Enable').checked ? 0 : SYS_FLAG_EP1_DISABLE);
 
-    cfg.simScope = ($('chkScope0').checked ? 1 : 0) | ($('chkScope1').checked ? 2 : 0);
+    cfg.simScope = ($('chkScope0').checked ? 1 : 0) | ($('chkScope1').checked ? 2 : 0) | (($('chkScope4') && $('chkScope4').checked) ? 4 : 0);
     cfg.synthPowerW = Number($('inSynthW').value);
     cfg.synthCadenceRpm = Number($('inSynthCad').value);
     cfg.synthSpeed100 = Number($('inSynthSpd').value);
@@ -1647,12 +1889,18 @@ if (typeof document !== 'undefined') {
     cfg.trainerName = $('inTrainerName').value.trim() || 'Think XX01-1004014';
     cfg.ctrlName = $('inCtrlName').value.trim() || 'XXPRO-CTRL';
     cfg.ep0Name = $('inEp0Name') ? $('inEp0Name').value.trim().slice(0, 22) : '';
+    const hrSrcOn = hrsOn || simHrOn;
     cfg.hrOutFlags =
-      ($('chkHrAdvEnable') && $('chkHrAdvEnable').checked ? HR_OUT_BLE_ADV : 0) |
-      ($('chkHrFtmsEp0') && $('chkHrFtmsEp0').checked ? HR_OUT_FTMS_EP0 : 0) |
-      ($('chkHrFtmsEp1') && $('chkHrFtmsEp1').checked ? HR_OUT_FTMS_EP1 : 0) |
+      (hrSrcOn && $('chkHrAdvEnable') && $('chkHrAdvEnable').checked ? HR_OUT_BLE_ADV : 0) |
+      (hrSrcOn && $('chkHrFtmsEp0') && $('chkHrFtmsEp0').checked ? HR_OUT_FTMS_EP0 : 0) |
+      (hrSrcOn && $('chkHrFtmsEp1') && $('chkHrFtmsEp1').checked ? HR_OUT_FTMS_EP1 : 0) |
       ($('chkHrPauseZero') && $('chkHrPauseZero').checked ? HR_OUT_PAUSE_WHEN_ZERO : 0);
     cfg.hrAdvName = ($('inHrAdvName') && $('inHrAdvName').value.trim().slice(0, 18)) || 'XXPRO-HR';
+    cfg.tacxFlags = ($('chkEp4Enable') && $('chkEp4Enable').checked ? TACX_FLAG_ENABLE : 0) |
+                    (hrSrcOn && $('chkHrTacx') && $('chkHrTacx').checked ? TACX_FLAG_EMBED_HR : 0);
+    cfg.tacxModel = $('inTacxModel') ? Number($('inTacxModel').value) : (cfg.tacxModel || 0);
+    const tDef = (TACX_MODELS[cfg.tacxModel] || TACX_MODELS[0]).defName;
+    cfg.tacxName = ($('inTacxName') && $('inTacxName').value.trim().slice(0, 18)) || tDef;
     cfg.ledLevel = Number($('inLed').value);
   }
 
@@ -2144,7 +2392,9 @@ if (typeof document !== 'undefined') {
         hrJoining: false, hrRssi: strapOn ? -58 : -127, rawHrBpm: strapOn ? 142 : 0,
         ep3Adv: ch1On, ep3Conn: ch1On && effHr > 0, ep3Sub: ch1On && effHr > 0,
         ep0Adv: !(cfg.sysFlags & SYS_FLAG_EP0_DISABLE), ep1Adv: !(cfg.sysFlags & SYS_FLAG_EP1_DISABLE),
-        hrStale: false, ep3Rssi: (ch1On && effHr > 0) ? -61 : -127
+        hrStale: false, ep3Rssi: (ch1On && effHr > 0) ? -61 : -127,
+        ep4Adv: !!(cfg.tacxFlags & TACX_FLAG_ENABLE), ep4Conn: false, ep4Sub: false, ep4FecSub: false,
+        ep4Rssi: -127, txEp4: 0
       });
     }, 500);
     startHeartbeat();
@@ -2342,14 +2592,14 @@ if (typeof document !== 'undefined') {
   $('btnTopStop').addEventListener('click', () => sendCmd([0x1F], '已发送一键卸阻复位'));
   $('btnEmergencyStop').addEventListener('click', () => sendCmd([0x1F], '已发送紧急卸阻复位'));
 
-  document.querySelectorAll('#ctrlModeChoices .choice').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      cfg.ctrlMode = Number(btn.dataset.val);
-      syncChoices('ctrlModeChoices', cfg.ctrlMode);
+  if ($('chkCtrlLocked')) {
+    $('chkCtrlLocked').addEventListener('change', (e) => {
+      cfg.ctrlMode = e.target.checked ? 3 : 0;
+      renderCtrlPrioList(lastState);
       markCfgDirty();
       updateBanner();
     });
-  });
+  }
 
   document.querySelectorAll('#simModeChoices .choice').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2380,26 +2630,40 @@ if (typeof document !== 'undefined') {
     const turningOn = $('chkExposeHrs').checked;
     const closedSim = turningOn && $('chkSimHrEnable').checked;
     if (closedSim) $('chkSimHrEnable').checked = false;
+    const hadChOn = ($('chkHrAdvEnable') && $('chkHrAdvEnable').checked) ||
+                    ($('chkHrFtmsEp0') && $('chkHrFtmsEp0').checked) ||
+                    ($('chkHrFtmsEp1') && $('chkHrFtmsEp1').checked) ||
+                    ($('chkHrTacx') && $('chkHrTacx').checked);
+    const closingAll = !turningOn && !$('chkSimHrEnable').checked && hadChOn;
     updateHrUiState();
     if (chars.cfg || demoMode) {
       writeConfig(true);
       if (closedSim) toast('已开启上行心率连接，自动关闭下行心率模拟');
+      else if (closingAll) toast('已停用心率源，通道 ①/② 已自动关闭');
     } else {
       markCfgDirty();
       if (closedSim) toast('已自动关闭下行心率模拟');
+      else if (closingAll) toast('已停用心率源，通道 ①/② 已自动关闭');
     }
   });
   $('chkSimHrEnable').addEventListener('change', () => {
     const turningOn = $('chkSimHrEnable').checked;
     const closedUp = turningOn && $('chkExposeHrs').checked;
     if (closedUp) $('chkExposeHrs').checked = false;
+    const hadChOn = ($('chkHrAdvEnable') && $('chkHrAdvEnable').checked) ||
+                    ($('chkHrFtmsEp0') && $('chkHrFtmsEp0').checked) ||
+                    ($('chkHrFtmsEp1') && $('chkHrFtmsEp1').checked) ||
+                    ($('chkHrTacx') && $('chkHrTacx').checked);
+    const closingAll = !turningOn && !$('chkExposeHrs').checked && hadChOn;
     updateHrUiState();
     if (chars.cfg || demoMode) {
       writeConfig(true);
       if (closedUp) toast('已开启心率模拟，自动关闭上行心率连接');
+      else if (closingAll) toast('已停用心率源，通道 ①/② 已自动关闭');
     } else {
       markCfgDirty();
       if (closedUp) toast('已自动关闭上行心率连接');
+      else if (closingAll) toast('已停用心率源，通道 ①/② 已自动关闭');
     }
   });
   $('inHrScanFilter').addEventListener('input', renderHrScanList);
@@ -2415,7 +2679,7 @@ if (typeof document !== 'undefined') {
   const onCh2Toggle = (el) => {
     if (el && el.checked && $('chkHrAdvEnable') && !$('chkHrAdvEnable').checked) {
       $('chkHrAdvEnable').checked = true;
-      toast('已自动勾选通道 ① (EP3 独立心率广播)');
+      toast('已自动勾选通道 ① (EP4 独立心率广播)');
     }
     markCfgDirty();
   };
@@ -2456,15 +2720,34 @@ if (typeof document !== 'undefined') {
   // Dirty-state bindings for all remaining config inputs
   [
     'inStaleMs', 'chkAutoReconn', 'chkEp0Enable', 'chkEp1Enable', 'inCtrlName',
-    'inHrName', 'chkHrAdvEnable', 'inHrAdvName', 'chkHrPauseZero',
+    'chkEp4Enable', 'inTacxModel', 'inTacxName',
+    'inHrName', 'chkHrAdvEnable', 'inHrAdvName', 'chkHrPauseZero', 'chkHrTacx',
     'inLimitAction', 'chkMergeDups', 'chkErgRev', 'chkPersistSim',
-    'chkScope0', 'chkScope1', 'chkJitter', 'chkAutoSpeed'
+    'chkScope0', 'chkScope1', 'chkScope4', 'chkJitter', 'chkAutoSpeed'
   ].forEach((id) => {
     const el = $(id);
     if (!el) return;
     const ev = (el.type === 'text' || el.type === 'number') ? 'input' : 'change';
-    el.addEventListener(ev, markCfgDirty);
+    el.addEventListener(ev, () => {
+      if (id === 'chkEp0Enable' || id === 'chkEp1Enable' || id === 'chkEp4Enable' || id === 'chkHrAdvEnable') {
+        updateEpSlotWarn();
+      }
+      markCfgDirty();
+    });
   });
+
+  if ($('inTacxModel')) {
+    $('inTacxModel').addEventListener('change', (e) => {
+      const m = TACX_MODELS[Number(e.target.value)] || TACX_MODELS[0];
+      const nameEl = $('inTacxName');
+      if (nameEl) {
+        const cur = nameEl.value.trim();
+        const isDefault = !cur || TACX_MODELS.some((x) => x.defName === cur);
+        if (isDefault) nameEl.value = m.defName;
+      }
+      markCfgDirty();
+    });
+  }
 
   if ($('btnApplyAll')) {
     $('btnApplyAll').addEventListener('click', () => {
@@ -2668,7 +2951,8 @@ if (typeof document !== 'undefined') {
   $('btnReleaseManual').addEventListener('click', () => {
     stopWorkout(false);
     cfg.ctrlMode = 0;
-    syncChoices('ctrlModeChoices', 0);
+    if ($('chkCtrlLocked')) $('chkCtrlLocked').checked = false;
+    renderCtrlPrioList(lastState);
     writeConfig();
   });
 

@@ -68,12 +68,12 @@ function prepControlForConstexpr() {
   let h = fs.readFileSync(path.join(root, 'native/main/control.h'), 'utf8')
     .replace(/#pragma once/g, '')
     .replace(/#include .*/g, '')
-    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t|int)\s+(config_|name_|trainer_|adv_|endpoint_|hr_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2');
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t|int|enum endpoint)\s+(config_|name_|trainer_|adv_|endpoint_|resolve_|hr_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2');
 
   let c = fs.readFileSync(path.join(root, 'native/main/control.c'), 'utf8')
     .replace(/#include .*/g, '')
     .replace(/^static\s+/gm, 'constexpr ')
-    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t|int)\s+(config_|name_|trainer_|adv_|endpoint_|hr_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2')
+    .replace(/^(void|bool|uint8_t|uint16_t|int16_t|size_t|button_event_t|int|enum endpoint)\s+(config_|name_|trainer_|adv_|endpoint_|resolve_|hr_|parse_|validate|process_|estimate_|transform_|button_|pack_|power_)/gm, 'constexpr $1 $2')
     .replace(/static const /g, 'constexpr ')
     .replace(/\(bike_sample_t\)\{0\}/g, 'bike_sample_t{}')
     .replace(/memset\(c,\s*0,\s*sizeof\(\*c\)\)/g, '*c = xxpro_config_t{}')
@@ -87,12 +87,15 @@ function prepControlForConstexpr() {
     .replace(/memcpy\(out \+ 76,\s*c->hr_name,\s*HR_NAME_MAX\)/g, 'c_memcpy_uc(out + 76, c->hr_name, HR_NAME_MAX)')
     .replace(/memcpy\(out \+ 100,\s*c->ep0_name,\s*EP0_NAME_MAX\)/g, 'c_memcpy_uc(out + 100, c->ep0_name, EP0_NAME_MAX)')
     .replace(/memcpy\(out \+ 125,\s*c->hr_adv_name,\s*HR_ADV_NAME_MAX\)/g, 'c_memcpy_uc(out + 125, c->hr_adv_name, HR_ADV_NAME_MAX)')
+    .replace(/memcpy\(out \+ 146,\s*c->tacx_name,\s*TACX_NAME_MAX\)/g, 'c_memcpy_uc(out + 146, c->tacx_name, TACX_NAME_MAX)')
     .replace(/memcpy\(out->trainer_name,\s*in \+ 30,\s*TRAINER_NAME_MAX\)/g, 'c_memcpy_cu(out->trainer_name, in + 30, TRAINER_NAME_MAX)')
     .replace(/memcpy\(out->ctrl_name,\s*in \+ 54,\s*CTRL_NAME_MAX\)/g, 'c_memcpy_cu(out->ctrl_name, in + 54, CTRL_NAME_MAX)')
     .replace(/memcpy\(out->hr_name,\s*in \+ 76,\s*HR_NAME_MAX\)/g, 'c_memcpy_cu(out->hr_name, in + 76, HR_NAME_MAX)')
     .replace(/memcpy\(out->ep0_name,\s*in \+ 100,\s*EP0_NAME_MAX\)/g, 'c_memcpy_cu(out->ep0_name, in + 100, EP0_NAME_MAX)')
     .replace(/memcpy\(out->hr_adv_name,\s*in \+ 125,\s*HR_ADV_NAME_MAX\)/g, 'c_memcpy_cu(out->hr_adv_name, in + 125, HR_ADV_NAME_MAX)')
+    .replace(/memcpy\(out->tacx_name,\s*in \+ 146,\s*TACX_NAME_MAX\)/g, 'c_memcpy_cu(out->tacx_name, in + 146, TACX_NAME_MAX)')
     .replace(/memcpy\(c->hr_adv_name,\s*"XXPRO-HR",\s*9\)/g, 'c_memcpy_ch(c->hr_adv_name, "XXPRO-HR", 9)')
+    .replace(/memcpy\(c->tacx_name,\s*"Tacx Neo 2T 04014",\s*18\)/g, 'c_memcpy_ch(c->tacx_name, "Tacx Neo 2T 04014", 18)')
     .replace(/memcpy\(out,\s*in,\s*n\)/g, 'c_memcpy_u8(out, in, n)')
     .replace(/\bstrlen\(/g, 'c_strlen(')
     .replace(/\bstrcmp\(/g, 'c_strcmp(');
@@ -119,11 +122,13 @@ try {
       `-I${path.join(root, 'native/main')}`,
       '-fsyntax-only',
       path.join(root, 'native/main/control.c'),
+      path.join(root, 'native/main/tacx_fec.c'),
       path.join(root, 'native/tests/policy_test.c'),
+      path.join(root, 'native/tests/tacx_fec_test.c'),
       path.join(root, 'native/tests/light_test.c'),
       advCPath
     ], { stdio: 'inherit' });
-    console.log('PASS: strict C11 -Wall -Wextra -Werror (control.c, policy_test.c, light_test.c, adv_test.cjs)');
+    console.log('PASS: strict C11 -Wall -Wextra -Werror (control.c, tacx_fec.c, policy_test.c, tacx_fec_test.c, light_test.c, adv_test.cjs)');
   } else {
     console.log('SKIP: riscv32-esp-elf-gcc not found');
   }
@@ -158,12 +163,35 @@ try {
       .replace(/memcpy\(cfg\.hr_name,\s*"XOSS-X2PRO",\s*11\)/g, 'c_memcpy_ch(cfg.hr_name, "XOSS-X2PRO", 11)')
       .replace(/memcpy\(cfg\.ep0_name,\s*"XXPRO-GARMIN",\s*13\)/g, 'c_memcpy_ch(cfg.ep0_name, "XXPRO-GARMIN", 13)')
       .replace(/memcpy\(cfg\.hr_adv_name,\s*"MY-HR-BELT",\s*11\)/g, 'c_memcpy_ch(cfg.hr_adv_name, "MY-HR-BELT", 11)')
+      .replace(/memcpy\(cfg\.tacx_name,\s*"Tacx Flux 2 Test",\s*17\)/g, 'c_memcpy_ch(cfg.tacx_name, "Tacx Flux 2 Test", 17)')
       .replace(/puts\([^;]+\);/g, '')
       .replace(/\bstrcmp\(/g, 'c_strcmp(');
     const policyPath = path.join(tmpDir, 'policy_test.cpp');
     fs.writeFileSync(policyPath, `${ctrlBase}\n${policyT}\nstatic_assert(run_policy_test() == 0);\n`);
     execFileSync(clang, ['-std=c++20', '-fsyntax-only', policyPath], { stdio: 'inherit' });
     console.log('PASS: policy_test.c (all control/clamp/sim/NVS-codec assertions executed via static_assert)');
+
+    // 4c2. tacx_fec_test.c
+    const tfH = fs.readFileSync(path.join(root, 'native/main/tacx_fec.h'), 'utf8')
+      .replace(/#pragma once/g, '')
+      .replace(/#include .*/g, '')
+      .replace(/^(uint16_t|const char\s*\*|void|uint8_t|size_t|tacx_rx_kind_t)\s*(tacx_)/gm, 'constexpr $1 $2');
+    const tfC = fs.readFileSync(path.join(root, 'native/main/tacx_fec.c'), 'utf8')
+      .replace(/#include .*/g, '')
+      .replace(/^static\s+/gm, 'constexpr ')
+      .replace(/^(uint16_t|const char\s*\*|void|uint8_t|size_t|tacx_rx_kind_t)\s*(tacx_)/gm, 'constexpr $1 $2')
+      .replace(/memset\(st,\s*0,\s*sizeof\(\*st\)\)/g, '*st = tacx_fec_state_t{}')
+      .replace(/memset\(st->last_cmd_data,\s*0xff,\s*sizeof\(st->last_cmd_data\)\)/g, 'c_memset_u8(st->last_cmd_data, 0xff, sizeof(st->last_cmd_data))');
+    let tfT = fs.readFileSync(path.join(root, 'native/tests/tacx_fec_test.c'), 'utf8');
+    tfT = tfT.slice(tfT.indexOf('int main(void)'))
+      .replace('int main(void)', 'constexpr int run_tacx_fec_test(void)')
+      .replace(/assert\(([^;]+)\);/g, 'if (!($1)) return __LINE__;')
+      .replace(/puts\([^;]+\);/g, '')
+      .replace(/\bstrcmp\(/g, 'c_strcmp(');
+    const tfPath = path.join(tmpDir, 'tacx_fec_test.cpp');
+    fs.writeFileSync(tfPath, `${ctrlBase}\n${tfH}\n${tfC}\n${tfT}\nstatic_assert(run_tacx_fec_test() == 0);\n`);
+    execFileSync(clang, ['-std=c++20', '-fsyntax-only', tfPath], { stdio: 'inherit' });
+    console.log('PASS: tacx_fec_test.c (all FE-C checksum/page/TX/RX assertions executed via static_assert)');
 
     // 4d. adv_test.cjs
     let advCpp = advC
@@ -178,6 +206,9 @@ try {
       .replace(/memcpy\(adv,\s*admin_adv,\s*sizeof\(admin_adv\)\)/g, 'c_memcpy_u8(adv, admin_adv, sizeof(admin_adv))')
       .replace(/memcpy\(adv,\s*hr_hdr,\s*sizeof\(hr_hdr\)\)/g, 'c_memcpy_u8(adv, hr_hdr, sizeof(hr_hdr))')
       .replace(/memcpy\(adv \+ 13,\s*hname,\s*hlen\)/g, 'c_memcpy_uc(adv + 13, hname, hlen)')
+      .replace(/memcpy\(adv,\s*tacx_hdr,\s*sizeof\(tacx_hdr\)\)/g, 'c_memcpy_u8(adv, tacx_hdr, sizeof(tacx_hdr))')
+      .replace(/memcpy\(adv \+ 20,\s*tname,\s*tlen\)/g, 'c_memcpy_uc(adv + 20, tname, tlen)')
+      .replace(/memcmp\(adv \+ 20,\s*"Tacx Neo 2T",\s*11\)/g, 'c_memcmp_uc(adv + 20, "Tacx Neo 2T", 11)')
       .replace(/memcpy\(adv,\s*base_adv,\s*9\)/g, 'c_memcpy_u8(adv, base_adv, 9)')
       .replace(/memcpy\(adv \+ 9,\s*name,\s*len\)/g, 'c_memcpy_uc(adv + 9, name, len)')
       .replace(/memcpy\(cfg\.trainer_name,\s*"Think\*",\s*7\)/g, 'c_memcpy_ch(cfg.trainer_name, "Think*", 7)')

@@ -348,6 +348,92 @@ input[type="range"] {
   margin-top: 8px;
 }
 .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+/* Draggable control priority list */
+.prio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.prio-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  cursor: grab;
+  transition: border-color .15s, background .15s, opacity .15s;
+}
+.prio-item:active { cursor: grabbing; }
+.prio-item.dragging {
+  opacity: 0.55;
+  border-color: var(--accent);
+}
+.prio-item.is-active {
+  border-color: var(--accent);
+  background: rgba(56, 242, 183, 0.08);
+}
+.prio-item.is-off {
+  opacity: 0.62;
+}
+.prio-handle {
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  user-select: none;
+  flex: 0 0 auto;
+}
+.prio-rank {
+  min-width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(56, 168, 255, 0.16);
+  color: var(--blue);
+  font-weight: 700;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.prio-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.prio-info strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.prio-info small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.prio-btns {
+  display: flex;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.prio-btns .btn {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+}
+.prio-meta-note {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(142, 165, 190, 0.08);
+  border: 1px dashed var(--border);
+  margin-bottom: 12px;
+}
 .sw { width: 12px; height: 3px; border-radius: 2px; display: inline-block; }
 .sw.out { background: var(--accent); }
 .sw.raw { background: var(--blue); }
@@ -376,6 +462,11 @@ input[type="range"] {
 .rssi-good { color: var(--accent); }
 .rssi-mid { color: var(--warn); }
 .rssi-bad { color: var(--danger); }
+
+.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
 
 .profile-item {
   display: flex;

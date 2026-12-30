@@ -34,7 +34,7 @@ void config_defaults(xxpro_config_t *c) {
     c->grade_limit = GRADE_LIMIT;
     c->stale_timeout_ms = 5000;
     c->sim.mode = SIM_PASSTHROUGH;
-    c->sim.scope = 0x03;
+    c->sim.scope = 0x07;
     c->sim.flags = SIM_FLAG_AUTO_SPEED;
     c->sim.synth_power_w = 150;
     c->sim.synth_cadence_rpm = 85;
@@ -48,10 +48,43 @@ void config_defaults(xxpro_config_t *c) {
     memcpy(c->ctrl_name, "XXPRO-CTRL", 11);
     c->hr_out_flags = 0;
     memcpy(c->hr_adv_name, "XXPRO-HR", 9);
+    c->tacx_flags = 0;
+    c->tacx_model = TACX_MODEL_NEO_2T;
+    memcpy(c->tacx_name, "Tacx Neo 2T 04014", 18);
+    c->ctrl_prio[0] = EP_FTMS;
+    c->ctrl_prio[1] = EP_TACX;
+    c->ctrl_prio[2] = EP_ZHIQI;
 }
 
 void config_sanitize(xxpro_config_t *c) {
-    if (c->ctrl_mode > CTRL_MODE_EP0) c->ctrl_mode = CTRL_MODE_EP1;
+    if (c->ctrl_mode == CTRL_MODE_EP0) {
+        c->ctrl_mode = CTRL_MODE_PRIO;
+        c->ctrl_prio[0] = EP_ZHIQI;
+        c->ctrl_prio[1] = EP_FTMS;
+        c->ctrl_prio[2] = EP_TACX;
+    } else if (c->ctrl_mode == CTRL_MODE_EP4) {
+        c->ctrl_mode = CTRL_MODE_PRIO;
+        c->ctrl_prio[0] = EP_TACX;
+        c->ctrl_prio[1] = EP_FTMS;
+        c->ctrl_prio[2] = EP_ZHIQI;
+    } else if (c->ctrl_mode == CTRL_MODE_AUTO || c->ctrl_mode > CTRL_MODE_LOCKED) {
+        c->ctrl_mode = CTRL_MODE_PRIO;
+    }
+    uint8_t seen = 0;
+    bool prio_ok = true;
+    for (int i = 0; i < 3; i++) {
+        uint8_t v = c->ctrl_prio[i];
+        if (v < EP_ZHIQI || v > EP_TACX || (seen & (1u << v))) {
+            prio_ok = false;
+            break;
+        }
+        seen |= (uint8_t)(1u << v);
+    }
+    if (!prio_ok) {
+        c->ctrl_prio[0] = EP_FTMS;
+        c->ctrl_prio[1] = EP_TACX;
+        c->ctrl_prio[2] = EP_ZHIQI;
+    }
     if (c->limit_action > LIMIT_CLAMP) c->limit_action = LIMIT_REJECT;
     c->sys_flags &= (SYS_FLAG_AUTO_RECONNECT | SYS_FLAG_MERGE_DUPS | SYS_FLAG_PERSIST_SIM |
                      SYS_FLAG_EXPOSE_HRS | SYS_FLAG_EP0_DISABLE | SYS_FLAG_EP1_DISABLE);
@@ -59,7 +92,7 @@ void config_sanitize(xxpro_config_t *c) {
     c->grade_limit = (uint16_t)clamp_int(c->grade_limit, 50, 2000);
     c->stale_timeout_ms = (uint16_t)clamp_int(c->stale_timeout_ms, 2000, 30000);
     if (c->sim.mode > SIM_SYNTHETIC) c->sim.mode = SIM_PASSTHROUGH;
-    c->sim.scope &= 0x03u;
+    c->sim.scope &= 0x07u;
     c->sim.flags &= (SIM_FLAG_JITTER | SIM_FLAG_AUTO_SPEED | SIM_FLAG_ERG_REV_SCALE | SIM_FLAG_OFFLINE_ALLOW);
     c->sim.synth_power_w = (uint16_t)clamp_int(c->sim.synth_power_w, 0, 2000);
     c->sim.synth_cadence_rpm = (uint16_t)clamp_int(c->sim.synth_cadence_rpm, 0, 200);
@@ -92,6 +125,13 @@ void config_sanitize(xxpro_config_t *c) {
     c->ep0_name[en] = '\0';
     c->hr_out_flags &= (HR_OUT_BLE_ADV | HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1 | HR_OUT_PAUSE_WHEN_ZERO);
     sanitize_name(c->hr_adv_name, HR_ADV_NAME_MAX, "XXPRO-HR");
+    c->tacx_flags &= (TACX_FLAG_ENABLE | TACX_FLAG_EMBED_HR);
+    if (!(c->sys_flags & SYS_FLAG_EXPOSE_HRS) && c->sim.synth_hr_bpm < 50) {
+        c->hr_out_flags &= (uint8_t)~(HR_OUT_BLE_ADV | HR_OUT_FTMS_EP0 | HR_OUT_FTMS_EP1);
+        c->tacx_flags &= (uint8_t)~TACX_FLAG_EMBED_HR;
+    }
+    if (c->tacx_model > TACX_MODEL_NEO_3M) c->tacx_model = TACX_MODEL_NEO_2T;
+    sanitize_name(c->tacx_name, TACX_NAME_MAX, "Tacx Neo 2T 04014");
 }
 
 void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
@@ -122,6 +162,12 @@ void config_encode(const xxpro_config_t *c, uint8_t out[ADMIN_CONFIG_LEN]) {
     memcpy(out + 100, c->ep0_name, EP0_NAME_MAX);
     out[124] = c->hr_out_flags;
     memcpy(out + 125, c->hr_adv_name, HR_ADV_NAME_MAX);
+    out[144] = c->tacx_flags;
+    out[145] = c->tacx_model;
+    memcpy(out + 146, c->tacx_name, TACX_NAME_MAX);
+    out[166] = c->ctrl_prio[0];
+    out[167] = c->ctrl_prio[1];
+    out[168] = c->ctrl_prio[2];
 }
 
 bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
@@ -152,6 +198,12 @@ bool config_decode(const uint8_t in[ADMIN_CONFIG_LEN], xxpro_config_t *out) {
     memcpy(out->ep0_name, in + 100, EP0_NAME_MAX);
     out->hr_out_flags = in[124];
     memcpy(out->hr_adv_name, in + 125, HR_ADV_NAME_MAX);
+    out->tacx_flags = in[144];
+    out->tacx_model = in[145];
+    memcpy(out->tacx_name, in + 146, TACX_NAME_MAX);
+    out->ctrl_prio[0] = in[166];
+    out->ctrl_prio[1] = in[167];
+    out->ctrl_prio[2] = in[168];
     config_sanitize(out);
     return true;
 }
@@ -293,23 +345,40 @@ int hr_hist_match_rank(const hr_history_t *h, const char *preferred, const uint8
 
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep) {
     if (!cfg) return false;
-    if (ep == VIEW) return cfg->ctrl_mode == CTRL_MODE_EP0 || cfg->ctrl_mode == CTRL_MODE_AUTO;
-    if (ep == CONTROL) return cfg->ctrl_mode == CTRL_MODE_EP1 || cfg->ctrl_mode == CTRL_MODE_AUTO;
+    if (ep == EP_ZHIQI || ep == EP_FTMS || ep == EP_TACX) {
+        return cfg->ctrl_mode == CTRL_MODE_PRIO;
+    }
     return false;
 }
 
 bool hr_endpoint_embed_enabled(const xxpro_config_t *cfg, enum endpoint ep) {
     if (!cfg) return false;
-    if (ep == VIEW) return (cfg->hr_out_flags & HR_OUT_FTMS_EP0) != 0;
-    if (ep == CONTROL) return (cfg->hr_out_flags & HR_OUT_FTMS_EP1) != 0;
+    if (ep == EP_ZHIQI) return (cfg->hr_out_flags & HR_OUT_FTMS_EP0) != 0;
+    if (ep == EP_FTMS) return (cfg->hr_out_flags & HR_OUT_FTMS_EP1) != 0;
+    if (ep == EP_TACX) return (cfg->tacx_flags & TACX_FLAG_EMBED_HR) != 0;
     return false;
 }
 
 uint8_t endpoint_to_owner(enum endpoint ep) {
-    if (ep == CONTROL) return OWNER_EP1;
-    if (ep == ADMIN) return OWNER_WEB;
-    if (ep == VIEW) return OWNER_EP0;
+    if (ep == EP_ZHIQI) return OWNER_EP1;
+    if (ep == EP_FTMS) return OWNER_EP2;
+    if (ep == EP_TACX) return OWNER_EP3;
+    if (ep == EP_ADMIN) return OWNER_ADMIN;
     return OWNER_NONE;
+}
+
+enum endpoint resolve_ctrl_ep(const xxpro_config_t *cfg, uint8_t conn_mask, bool trainer_live) {
+    if (!cfg) return EP_UNKNOWN;
+    if (cfg->ctrl_mode == CTRL_MODE_LOCKED) return EP_UNKNOWN;
+    if (cfg->ctrl_mode == CTRL_MODE_WEB) return EP_ADMIN;
+    if (cfg->sim.mode == SIM_SYNTHETIC && trainer_live) return EP_ADMIN;
+    for (int i = 0; i < 3; i++) {
+        uint8_t e = cfg->ctrl_prio[i];
+        if ((e == EP_ZHIQI || e == EP_FTMS || e == EP_TACX) && (conn_mask & (1u << e))) {
+            return (enum endpoint)e;
+        }
+    }
+    return EP_UNKNOWN;
 }
 
 bool parse_ftms_bike_data(const uint8_t *raw, size_t n, bike_sample_t *out) {
@@ -386,13 +455,13 @@ uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum e
     if (!n || n > 7) return 3;
     memcpy(out, in, n);
 
-    if (ep == UNKNOWN) return 5;
-    if (ep == VIEW || ep == CONTROL) {
+    if (ep == EP_UNKNOWN || ep == EP_HR) return 5;
+    if (ep == EP_ZHIQI || ep == EP_FTMS || ep == EP_TACX) {
         if (!endpoint_can_control(cfg, ep)) return 5;
-        if (cfg->ctrl_mode == CTRL_MODE_AUTO && p->owner != OWNER_NONE && p->owner != endpoint_to_owner(ep)) {
+        if (p->owner != OWNER_NONE && p->owner != endpoint_to_owner(ep)) {
             return 5;
         }
-    } else if (ep == ADMIN) {
+    } else if (ep == EP_ADMIN) {
         if (cfg->ctrl_mode != CTRL_MODE_WEB && out[0] != 0x00 && out[0] != 0x01 && out[0] != 0x08) return 5;
     }
 
@@ -410,7 +479,7 @@ uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum e
             if (!(p->capabilities & 0x0008u)) return 2;
             if (n != 3) return 3;
             int w = le16s(out + 1);
-            if ((ep == CONTROL || ep == VIEW) && cfg->sim.mode == SIM_SCALE &&
+            if ((ep == CONTROL || ep == VIEW || ep == TACX_EP) && cfg->sim.mode == SIM_SCALE &&
                 (cfg->sim.flags & SIM_FLAG_ERG_REV_SCALE) && cfg->sim.power_scale_pct >= 25) {
                 int adj = ((w - cfg->sim.power_offset_w) * 100 + (int)cfg->sim.power_scale_pct / 2) /
                           (int)cfg->sim.power_scale_pct;
@@ -491,7 +560,9 @@ size_t transform_bike_data(const xxpro_config_t *cfg, enum endpoint ep,
                            const bike_sample_t *raw, uint32_t seq,
                            bike_sample_t *out, uint8_t pkt[9]) {
     bike_sample_t s = raw ? *raw : (bike_sample_t){0};
-    bool apply = (ep == VIEW || ep == CONTROL) && ((cfg->sim.scope & (1u << (unsigned)ep)) != 0);
+    bool apply = (ep == EP_ZHIQI && (cfg->sim.scope & 0x01u)) ||
+                 (ep == EP_FTMS && (cfg->sim.scope & 0x02u)) ||
+                 (ep == EP_TACX && (cfg->sim.scope & 0x04u));
 
     if (apply && cfg->sim.mode == SIM_SYNTHETIC) {
         int w = (int)cfg->sim.synth_power_w;

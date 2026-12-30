@@ -29,13 +29,14 @@ int main(void) {
     assert(!trainer_name_match(name, sizeof(name) - 1, "KICKR*"));
     assert(!trainer_name_match(name, sizeof(name) - 1, "Think XX01-100401"));
 
-    assert(validate(&p, VIEW, req, 1) == 5);
-    assert(validate(&p, UNKNOWN, req, 1) == 5);
-    assert(validate(&p, CONTROL, req, 1) == 0);
-    assert(validate(&p, CONTROL, cmd, 3) == 5);
+    assert(validate(&p, EP_ZHIQI, req, 1) == 0);
+    assert(validate(&p, EP_UNKNOWN, req, 1) == 5);
+    assert(validate(&p, EP_HR, req, 1) == 5);
+    assert(validate(&p, EP_FTMS, req, 1) == 0);
+    assert(validate(&p, EP_FTMS, cmd, 3) == 5);
     p.granted = true;
-    assert(validate(&p, VIEW, cmd, 3) == 5);
-    assert(validate(&p, CONTROL, cmd, 3) == 0);
+    assert(validate(&p, EP_ZHIQI, cmd, 3) == 0);
+    assert(validate(&p, EP_FTMS, cmd, 3) == 0);
     cmd[1]++;
     assert(validate(&p, CONTROL, cmd, 3) == 3);
     assert(validate(&p, CONTROL, sim, 7) == 0);
@@ -277,25 +278,43 @@ int main(void) {
     assert(!parse_ftms_bike_data(full25, sizeof(full25) - 1, &parsed));
     assert(!parse_ftms_bike_data(xxpro8, 1, &parsed));
 
-    // 11. CTRL_MODE_EP0 & CTRL_MODE_AUTO dynamic first-come-first-served arbitration
+    // 11. Priority-based control arbitration (EP1 Zhiqi / EP2 FTMS / EP3 Tacx) & legacy migration
     config_defaults(&cfg);
     policy_t ap = { 0x200c, 0, 500, 1, true, OWNER_NONE };
-    cfg.ctrl_mode = CTRL_MODE_EP0;
-    assert(endpoint_can_control(&cfg, VIEW) && !endpoint_can_control(&cfg, CONTROL));
-    assert(process_control_cmd(&ap, &cfg, VIEW, erg200, 3, out, &clamped) == 0);
-    assert(process_control_cmd(&ap, &cfg, CONTROL, erg200, 3, out, &clamped) == 5);
+    assert(cfg.ctrl_mode == CTRL_MODE_PRIO);
+    assert(cfg.ctrl_prio[0] == EP_FTMS && cfg.ctrl_prio[1] == EP_TACX && cfg.ctrl_prio[2] == EP_ZHIQI);
+    assert(endpoint_can_control(&cfg, EP_ZHIQI));
+    assert(endpoint_can_control(&cfg, EP_FTMS));
+    assert(endpoint_can_control(&cfg, EP_TACX));
+    assert(!endpoint_can_control(&cfg, EP_ADMIN));
+    assert(!endpoint_can_control(&cfg, EP_HR));
 
-    cfg.ctrl_mode = CTRL_MODE_AUTO;
-    assert(endpoint_can_control(&cfg, VIEW) && endpoint_can_control(&cfg, CONTROL));
-    // Owner unset -> either can acquire
-    assert(process_control_cmd(&ap, &cfg, VIEW, req0, 1, out, &clamped) == 0);
-    // Once EP0 owns control, EP1 is blocked with 0x05
-    ap.owner = OWNER_EP0;
-    assert(process_control_cmd(&ap, &cfg, VIEW, erg200, 3, out, &clamped) == 0);
-    assert(process_control_cmd(&ap, &cfg, CONTROL, erg200, 3, out, &clamped) == 5);
-    // Once released, EP1 can acquire
-    ap.owner = OWNER_NONE;
-    assert(process_control_cmd(&ap, &cfg, CONTROL, erg200, 3, out, &clamped) == 0);
+    // resolve_ctrl_ep: top-to-bottom first enabled+connected wins
+    uint8_t all_conn = (1u << EP_ZHIQI) | (1u << EP_FTMS) | (1u << EP_TACX);
+    assert(resolve_ctrl_ep(&cfg, all_conn, true) == EP_FTMS);
+    assert(resolve_ctrl_ep(&cfg, (1u << EP_ZHIQI) | (1u << EP_TACX), true) == EP_TACX);
+    assert(resolve_ctrl_ep(&cfg, (1u << EP_ZHIQI), true) == EP_ZHIQI);
+    assert(resolve_ctrl_ep(&cfg, 0, true) == EP_UNKNOWN);
+
+    // Pure synthetic mode with real trainer live -> console takes over
+    cfg.sim.mode = SIM_SYNTHETIC;
+    assert(resolve_ctrl_ep(&cfg, all_conn, true) == EP_ADMIN);
+    // Offline synthetic (no real trainer) -> highest-priority App can still test locally
+    assert(resolve_ctrl_ep(&cfg, all_conn, false) == EP_FTMS);
+    cfg.sim.mode = SIM_PASSTHROUGH;
+
+    // Locked mode -> nobody controls
+    cfg.ctrl_mode = CTRL_MODE_LOCKED;
+    assert(resolve_ctrl_ep(&cfg, all_conn, true) == EP_UNKNOWN);
+    cfg.ctrl_mode = CTRL_MODE_PRIO;
+
+    // Once EP1 owns control, EP2 is blocked with 0x05
+    ap.owner = OWNER_EP1;
+    assert(process_control_cmd(&ap, &cfg, EP_ZHIQI, erg200, 3, out, &clamped) == 0);
+    assert(process_control_cmd(&ap, &cfg, EP_FTMS, erg200, 3, out, &clamped) == 5);
+    ap.owner = OWNER_EP2;
+    assert(process_control_cmd(&ap, &cfg, EP_FTMS, erg200, 3, out, &clamped) == 0);
+    assert(process_control_cmd(&ap, &cfg, EP_TACX, erg200, 3, out, &clamped) == 5);
 
     // 12. BLE Cycling Speed & Cadence Service (0x1816 / 0x2A5B) wheel + crank integration
     csc_state_t csc = {0};
@@ -351,11 +370,23 @@ int main(void) {
     config_defaults(&cfg);
     assert(cfg.hr_out_flags == 0);
     assert(strcmp(cfg.hr_adv_name, "XXPRO-HR") == 0);
+    // When both upstream HR and simulated HR are off, channel 1/2 and Tacx embed HR bits are forced off (keep PAUSE_WHEN_ZERO)
     cfg.hr_out_flags = 0xFF;
+    cfg.tacx_flags = TACX_FLAG_ENABLE | TACX_FLAG_EMBED_HR;
     memcpy(cfg.hr_adv_name, "MY-HR-BELT", 11);
     config_encode(&cfg, blob);
     assert(config_decode(blob, &dec));
+    assert(dec.hr_out_flags == HR_OUT_PAUSE_WHEN_ZERO);
+    assert(dec.tacx_flags == TACX_FLAG_ENABLE);
+    assert(strcmp(dec.hr_adv_name, "MY-HR-BELT") == 0);
+    // With an HR source enabled, channel 1/2 and Tacx embed HR flags are preserved (masked to 0x0F)
+    cfg.sys_flags |= SYS_FLAG_EXPOSE_HRS;
+    cfg.hr_out_flags = 0xFF;
+    cfg.tacx_flags = TACX_FLAG_ENABLE | TACX_FLAG_EMBED_HR;
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
     assert(dec.hr_out_flags == 0x0F);
+    assert(dec.tacx_flags == (TACX_FLAG_ENABLE | TACX_FLAG_EMBED_HR));
     assert(strcmp(dec.hr_adv_name, "MY-HR-BELT") == 0);
     // Zero bpm always falls back to 8-byte packet even when channel 2 enabled
     bike_sample_t zero_hr = { 3000, 170, 180, 0 };
@@ -394,6 +425,49 @@ int main(void) {
     assert(hr_hist_match_rank(&hh, "", adv_m, sizeof(adv_m)) == 2);
     assert(hr_hist_match_rank(&hh, "Magene-H64", adv_m, sizeof(adv_m)) == 0);
     assert(hr_hist_match_rank(&hh, "Magene-H64", adv_p, sizeof(adv_p)) == 1);
+
+    // 17. v3.10.1 EP3 Tacx config, priority list round-trip, invalid sanitize & HR embed isolation
+    config_defaults(&cfg);
+    assert(cfg.sim.scope == 0x07);
+    assert(cfg.tacx_flags == 0 && cfg.tacx_model == TACX_MODEL_NEO_2T);
+    assert(strcmp(cfg.tacx_name, "Tacx Neo 2T 04014") == 0);
+    cfg.tacx_flags = 0xFF;
+    cfg.tacx_model = 99;
+    memcpy(cfg.tacx_name, "Tacx Flux 2 Test", 17);
+    cfg.ctrl_prio[0] = EP_TACX;
+    cfg.ctrl_prio[1] = EP_ZHIQI;
+    cfg.ctrl_prio[2] = EP_FTMS;
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(dec.tacx_flags == TACX_FLAG_ENABLE); // EMBED_HR cleared when both HR sources off
+    cfg.sys_flags |= SYS_FLAG_EXPOSE_HRS;
+    config_encode(&cfg, blob);
+    assert(config_decode(blob, &dec));
+    assert(dec.tacx_flags == 0x03);
+    assert(dec.tacx_model == TACX_MODEL_NEO_2T);
+    assert(strcmp(dec.tacx_name, "Tacx Flux 2 Test") == 0);
+    assert(dec.ctrl_prio[0] == EP_TACX && dec.ctrl_prio[1] == EP_ZHIQI && dec.ctrl_prio[2] == EP_FTMS);
+    // Duplicate / invalid priority resets safely to default { EP_FTMS, EP_TACX, EP_ZHIQI }
+    blob[166] = EP_FTMS; blob[167] = EP_FTMS; blob[168] = EP_ZHIQI;
+    assert(config_decode(blob, &dec));
+    assert(dec.ctrl_prio[0] == EP_FTMS && dec.ctrl_prio[1] == EP_TACX && dec.ctrl_prio[2] == EP_ZHIQI);
+    // Legacy CTRL_MODE_EP4 migrates to CTRL_MODE_PRIO with EP_TACX first
+    blob[1] = CTRL_MODE_EP4;
+    assert(config_decode(blob, &dec));
+    assert(dec.ctrl_mode == CTRL_MODE_PRIO && dec.ctrl_prio[0] == EP_TACX);
+    // Priority arbitration with OWNER_EP3 (Tacx)
+    assert(endpoint_to_owner(EP_TACX) == OWNER_EP3);
+    ap.owner = OWNER_EP3;
+    assert(process_control_cmd(&ap, &dec, EP_TACX, erg200, 3, out, &clamped) == 0);
+    assert(process_control_cmd(&ap, &dec, EP_FTMS, erg200, 3, out, &clamped) == 5);
+    // EP3 Tacx HR embed controlled solely by TACX_FLAG_EMBED_HR
+    dec.tacx_flags = TACX_FLAG_ENABLE;
+    dec.sim.mode = SIM_PASSTHROUGH;
+    dec.sim.synth_hr_bpm = 0;
+    assert(transform_bike_data(&dec, EP_TACX, &real_hr, 1, &s_out, pkt) == 8);
+    dec.tacx_flags = TACX_FLAG_ENABLE | TACX_FLAG_EMBED_HR;
+    assert(transform_bike_data(&dec, EP_TACX, &real_hr, 1, &s_out, pkt) == 9);
+    assert(s_out.hr_bpm == 149);
 
     p.capabilities = 0;
     assert(validate(&p, CONTROL, cmd, 3) == 2);

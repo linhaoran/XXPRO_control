@@ -254,11 +254,11 @@ vm.runInNewContext(jsSrc, sandbox);
 
   // 5. Push live state notification with 250W (owner=3 EP0) and verify DOM + Power Zone updates
   const st250 = makeStateBytes(250, -61, 195);
-  st250[27] = 3; // OWNER_EP0
+  st250[27] = 1; // OWNER_EP1 (智骑规范)
   emitNotify('f0debc9a-7856-3412-7856-341278560001', st250);
   assert.strictEqual(byId.get('mOutWatts').textContent, 250);
   assert.strictEqual(byId.get('ssRtt').textContent, '195 ms');
-  assert.strictEqual(byId.get('stOwner').textContent, 'EP0 (智骑)');
+  assert.strictEqual(byId.get('stOwner').textContent, 'EP1 (智骑规范)');
   assert(byId.get('mPowerZone').textContent.includes('Z5'));
   assert(byId.get('wkChart').childElementCount >= 5);
   assert(byId.get('wkMeta').textContent.includes('TSS'));
@@ -432,7 +432,94 @@ vm.runInNewContext(jsSrc, sandbox);
   assert.strictEqual(byId.get('chkSimHrEnable').checked, false);
   assert.strictEqual(Number(byId.get('inSynthHr').value), 168);
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3+Ch2, Status page, HR relay auto-link, MRU HR history, offline->synth, UI prefs persistence, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
+  // 13. v3.10.0 EP4 Tacx status rendering (82B state) & model preset switching
+  const st82 = new Uint8Array(82);
+  st82.set(st76);
+  st82[76] = 0x01 | 0x02 | 0x08;
+  st82[77] = (-62) & 0xff;
+  new DataView(st82.buffer).setUint32(78, 321, true);
+  byId.get('chkEp4Enable').checked = true;
+  byId.get('chkEp4Enable').dispatch('change');
+  byId.get('inTacxModel').value = '2';
+  byId.get('inTacxModel').dispatch('change');
+  assert.strictEqual(byId.get('inTacxName').value, 'Tacx Neo 3M 04014');
+  byId.get('btnApplyAll').click();
+  await new Promise((r) => setTimeout(r, 30));
+  emitNotify('f0debc9a-7856-3412-7856-341278560001', st82);
+  assert.strictEqual(byId.get('dnEp4Badge').textContent, '推送中');
+  assert.strictEqual(byId.get('dnEp4Tx').textContent, '321');
+  assert(byId.get('dnEp4Name').textContent.includes('T8000'));
+  assert(byId.get('dnEp4Rssi').textContent.includes('-62 dBm'));
+
+  // 14. v3.10.1 Draggable priority list rendered (3 rows) & lock toggle updates config
+  assert.strictEqual(byId.get('ctrlPrioList').childElementCount, 3);
+  byId.get('chkCtrlLocked').checked = true;
+  byId.get('chkCtrlLocked').dispatch('change');
+  byId.get('btnApplyAll').click();
+  await new Promise((r) => setTimeout(r, 30));
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual(decodedCfg.ctrlMode, 3);
+
+  // 15. HR source <-> Channel 1/2 coupling & disable-when-both-off
+  byId.get('chkExposeHrs').checked = true;
+  byId.get('chkExposeHrs').dispatch('change');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('chkSimHrEnable').checked, false);
+  assert.strictEqual(byId.get('chkHrAdvEnable').disabled, false);
+  assert.strictEqual(byId.get('hrChannelsGrid').classList.contains('is-disabled'), false);
+  byId.get('chkHrAdvEnable').checked = true;
+  byId.get('chkHrFtmsEp0').checked = true;
+  byId.get('chkHrFtmsEp1').checked = true;
+  // Turn off the only active HR source -> both off -> channels auto-uncheck, disabled & dimmed, written as 0
+  byId.get('chkExposeHrs').checked = false;
+  byId.get('chkExposeHrs').dispatch('change');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('chkHrAdvEnable').checked, false);
+  assert.strictEqual(byId.get('chkHrFtmsEp0').checked, false);
+  assert.strictEqual(byId.get('chkHrFtmsEp1').checked, false);
+  assert.strictEqual(byId.get('chkHrAdvEnable').disabled, true);
+  assert.strictEqual(byId.get('chkHrFtmsEp0').disabled, true);
+  assert.strictEqual(byId.get('chkHrFtmsEp1').disabled, true);
+  assert.strictEqual(byId.get('hrChannelsGrid').classList.contains('is-disabled'), true);
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual(decodedCfg.hrOutFlags & 0x07, 0);
+  // Turn on simulated HR -> channels re-enabled while upstream stays off
+  byId.get('chkSimHrEnable').checked = true;
+  byId.get('chkSimHrEnable').dispatch('change');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('chkExposeHrs').checked, false);
+  assert.strictEqual(byId.get('chkHrAdvEnable').disabled, false);
+  assert.strictEqual(byId.get('chkHrTacx').disabled, false);
+  assert.strictEqual(byId.get('hrChannelsGrid').classList.contains('is-disabled'), false);
+  // EP3 Tacx embedded HR toggle persists TACX_FLAG_EMBED_HR and clears when both HR sources turn off
+  byId.get('chkHrTacx').checked = true;
+  byId.get('chkHrTacx').dispatch('change');
+  byId.get('btnApplyAll').click();
+  await new Promise((r) => setTimeout(r, 30));
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual((decodedCfg.tacxFlags & 0x02) !== 0, true);
+  byId.get('chkSimHrEnable').checked = false;
+  byId.get('chkSimHrEnable').dispatch('change');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('chkHrTacx').checked, false);
+  assert.strictEqual(byId.get('chkHrTacx').disabled, true);
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual(decodedCfg.tacxFlags & 0x02, 0);
+
+  // 16. ESP32-C3 4-endpoint concurrent slot warning
+  byId.get('chkEp0Enable').checked = true;
+  byId.get('chkEp1Enable').checked = true;
+  byId.get('chkEp4Enable').checked = true;
+  byId.get('chkSimHrEnable').checked = true;
+  byId.get('chkSimHrEnable').dispatch('change');
+  byId.get('chkHrAdvEnable').checked = true;
+  byId.get('chkHrAdvEnable').dispatch('change');
+  assert.strictEqual(byId.get('epSlotWarn').style.display, 'block');
+  byId.get('chkEp1Enable').checked = false;
+  byId.get('chkEp1Enable').dispatch('change');
+  assert.strictEqual(byId.get('epSlotWarn').style.display, 'none');
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 82B state w/ EP0-EP4, priority list + lock, Status page, HR relay auto-link, MRU HR history, offline->synth, UI prefs persistence, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);

@@ -8,22 +8,59 @@
 #define GRADE_LIMIT 300
 
 #define ADMIN_PROTO_VER 1
-#define ADMIN_STATE_LEN 76
-#define ADMIN_CONFIG_LEN 144
-#define ADMIN_FW_MINOR 9
+#define ADMIN_STATE_LEN 82
+#define ADMIN_CONFIG_LEN 169
+#define ADMIN_FW_MINOR 10
 #define TRAINER_NAME_MAX 24
 #define CTRL_NAME_MAX 20
 #define HR_NAME_MAX 24
 #define HR_HIST_MAX 3
 #define EP0_NAME_MAX 24
 #define HR_ADV_NAME_MAX 19
+#define TACX_NAME_MAX 20
+
+#define TACX_FLAG_ENABLE   0x01u
+#define TACX_FLAG_EMBED_HR 0x02u
+
+#define TACX_MODEL_NEO_2T  0u
+#define TACX_MODEL_FLUX_2  1u
+#define TACX_MODEL_NEO_3M  2u
 
 #define ADV_SVC_FTMS 0x01u
 #define ADV_SVC_HRS  0x02u
 
-enum endpoint { VIEW = 0, CONTROL = 1, ADMIN = 2, HR_EP = 3, UNKNOWN = 4 };
-enum ctrl_mode { CTRL_MODE_EP1 = 0, CTRL_MODE_AUTO = 1, CTRL_MODE_WEB = 2, CTRL_MODE_LOCKED = 3, CTRL_MODE_EP0 = 4 };
-enum ctrl_owner { OWNER_NONE = 0, OWNER_EP1 = 1, OWNER_WEB = 2, OWNER_EP0 = 3 };
+enum endpoint {
+    EP_ADMIN   = 0, /* EP0: 控制台 (XXPRO-CFG) */
+    EP_ZHIQI   = 1, /* EP1: 智骑规范 / 透传 (Think XX01-...) */
+    EP_FTMS    = 2, /* EP2: FTMS 规范 (XXPRO-CTRL) */
+    EP_TACX    = 3, /* EP3: Tacx 规范 (6E40FEC1) */
+    EP_HR      = 4, /* EP4: 独立心率 (XXPRO-HR) */
+    EP_UNKNOWN = 5,
+    /* Compatibility aliases */
+    ADMIN   = 0,
+    VIEW    = 1,
+    CONTROL = 2,
+    TACX_EP = 3,
+    HR_EP   = 4,
+    UNKNOWN = 5
+};
+enum ctrl_mode {
+    CTRL_MODE_PRIO   = 0, /* 按 ctrl_prio 自上而下分配控阻权 */
+    CTRL_MODE_EP1    = 0, /* legacy alias */
+    CTRL_MODE_AUTO   = 1, /* legacy alias -> priority mode */
+    CTRL_MODE_WEB    = 2, /* 控制台手动直控接管 (6s 看门狗) */
+    CTRL_MODE_LOCKED = 3, /* 全部只读锁定 */
+    CTRL_MODE_EP0    = 4, /* legacy migrate -> EP1 智骑优先 */
+    CTRL_MODE_EP4    = 5  /* legacy migrate -> EP3 Tacx 优先 */
+};
+enum ctrl_owner {
+    OWNER_NONE  = 0,
+    OWNER_EP1   = 1, /* EP1 智骑规范 */
+    OWNER_EP2   = 2, /* EP2 FTMS 规范 */
+    OWNER_EP3   = 3, /* EP3 Tacx 规范 */
+    OWNER_ADMIN = 4, /* EP0 控制台 (纯模拟 / 手动直控) */
+    OWNER_WEB   = 4  /* alias */
+};
 enum limit_action { LIMIT_REJECT = 0, LIMIT_CLAMP = 1 };
 enum sim_mode { SIM_PASSTHROUGH = 0, SIM_SCALE = 1, SIM_SYNTHETIC = 2 };
 
@@ -80,6 +117,10 @@ typedef struct {
     char ep0_name[EP0_NAME_MAX];
     uint8_t hr_out_flags;
     char hr_adv_name[HR_ADV_NAME_MAX];
+    uint8_t tacx_flags;
+    uint8_t tacx_model;
+    char tacx_name[TACX_NAME_MAX];
+    uint8_t ctrl_prio[3]; /* permutation of { EP_ZHIQI(1), EP_FTMS(2), EP_TACX(3) } */
 } xxpro_config_t;
 
 typedef struct {
@@ -142,6 +183,7 @@ int hr_hist_match_rank(const hr_history_t *h, const char *preferred, const uint8
 bool endpoint_can_control(const xxpro_config_t *cfg, enum endpoint ep);
 bool hr_endpoint_embed_enabled(const xxpro_config_t *cfg, enum endpoint ep);
 uint8_t endpoint_to_owner(enum endpoint ep);
+enum endpoint resolve_ctrl_ep(const xxpro_config_t *cfg, uint8_t conn_mask, bool trainer_live);
 bool parse_ftms_bike_data(const uint8_t *raw, size_t n, bike_sample_t *out);
 uint8_t validate(const policy_t *p, enum endpoint ep, const uint8_t *cmd, size_t n);
 uint8_t process_control_cmd(const policy_t *p, const xxpro_config_t *cfg, enum endpoint ep,
