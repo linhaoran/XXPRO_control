@@ -202,6 +202,7 @@
             <span id="flowDnEp1" class="flow-chip off">EP1: 离线</span>
             <span id="flowDnEp2" class="flow-chip off">EP2: 未连接</span>
             <span id="flowDnEp3" class="flow-chip off">EP3: 已关闭</span>
+            <span id="flowDnCh2" class="flow-chip off">通道②: 已关闭</span>
           </div>
         </div>
       </div>
@@ -319,6 +320,21 @@
               <div class="kv"><span>输出心率</span><b id="dnEp3Bpm">—</b></div>
               <div class="kv"><span>0 bpm 保护</span><b id="dnEp3Zero">静默不推送</b></div>
               <div class="kv"><span>GATT 隔离</span><b>仅 0x180D (独立 MAC)</b></div>
+            </div>
+          </div>
+
+          <div class="status-ep-card" id="cardDnHrCh2">
+            <div class="status-card-head">
+              <strong>骑行台内嵌心率 (通道 ② · FTMS/HRS)</strong>
+              <span id="dnCh2Badge" class="badge">已关闭</span>
+            </div>
+            <div class="stat-kv">
+              <div class="kv"><span>EP0 智骑嵌入</span><b id="dnCh2Ep0">关闭</b></div>
+              <div class="kv"><span>EP1 MyWhoosh 嵌入</span><b id="dnCh2Ep1">关闭</b></div>
+              <div class="kv"><span>当前心率源</span><b id="dnCh2Src">无</b></div>
+              <div class="kv"><span>实时透传心率</span><b id="dnCh2Bpm">—</b></div>
+              <div class="kv"><span>HRS (0x2A37) 订阅</span><b id="dnCh2HrsSub">否</b></div>
+              <div class="kv"><span>通道 ① (EP3) 联动</span><b id="dnCh2Ep3Link">未启用</b></div>
             </div>
           </div>
         </div>

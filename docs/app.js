@@ -985,6 +985,9 @@ if (typeof document !== 'undefined') {
     setChip('flowDnEp2', demoMode ? 'EP2: 演示' : (chars.cfg ? 'EP2: 已连' : 'EP2: 未连'), (demoMode || chars.cfg) ? 'ok' : 'off');
     setChip('flowDnEp3', !ch1On ? 'EP3: 关闭' : (st.ep3Sub ? `EP3: ${effHrBpm || '静默'}` : (st.ep3Conn ? 'EP3: 已连' : (st.ep3Adv ? 'EP3: 广播' : 'EP3: 暂停'))),
       !ch1On ? 'off' : (st.ep3Sub && effHrBpm > 0 ? 'ok' : (st.ep3Conn || st.ep3Adv ? 'warn' : 'off')));
+    const ch2Any = ch2Ep0 || ch2Ep1;
+    setChip('flowDnCh2', !ch2Any ? '通道②: 关闭' : (effHrBpm > 0 ? `通道②: ${effHrBpm}bpm` : '通道②: 静默'),
+      !ch2Any ? 'off' : (effHrBpm > 0 ? 'ok' : 'warn'));
 
     // Upstream Trainer card
     const modeTxt = MODE_NAMES[st.activeMode] || `0x${st.activeMode.toString(16)}`;
@@ -1062,6 +1065,17 @@ if (typeof document !== 'undefined') {
     if ($('dnEp3Rssi')) $('dnEp3Rssi').textContent = formatRssiText(st.ep3Rssi).text;
     if ($('dnEp3Bpm')) $('dnEp3Bpm').textContent = !ch1On ? '—' : (effHrBpm > 0 ? `${effHrBpm} bpm` : '静默 (无有效心率)');
     if ($('dnEp3Zero')) $('dnEp3Zero').textContent = pauseZero ? '静默 + 暂停广播' : '静默不推送';
+
+    // Downstream Channel 2 (FTMS/HRS embedded HR monitoring card)
+    setBadge('dnCh2Badge', !ch2Any ? '已关闭' : (effHrBpm > 0 ? '透传中' : '待机 (静默)'),
+      !ch2Any ? '' : (effHrBpm > 0 ? 'ok' : 'warn'));
+    if ($('cardDnHrCh2')) $('cardDnHrCh2').className = 'status-ep-card' + (!ch2Any ? ' off' : (effHrBpm > 0 ? ' live' : ''));
+    if ($('dnCh2Ep0')) $('dnCh2Ep0').textContent = ch2Ep0 ? (effHrBpm > 0 ? `嵌入 ${effHrBpm} bpm` : '待机 (8B 无心率)') : '关闭';
+    if ($('dnCh2Ep1')) $('dnCh2Ep1').textContent = ch2Ep1 ? (effHrBpm > 0 ? `嵌入 ${effHrBpm} bpm` : '待机 (8B 无心率)') : '关闭';
+    if ($('dnCh2Src')) $('dnCh2Src').textContent = hrSrcTxt;
+    if ($('dnCh2Bpm')) $('dnCh2Bpm').textContent = !ch2Any ? '—' : (effHrBpm > 0 ? `${effHrBpm} bpm` : '静默 (无有效心率)');
+    if ($('dnCh2HrsSub')) $('dnCh2HrsSub').textContent = st.hrsSub ? '已订阅' : '否';
+    if ($('dnCh2Ep3Link')) $('dnCh2Ep3Link').textContent = ch1On ? '已联动开启' : '未启用';
   }
 
   function renderQaList() {
@@ -2340,6 +2354,26 @@ if (typeof document !== 'undefined') {
   });
   $('btnApplyHr').addEventListener('click', () => writeConfig());
   $('btnApplySimHr').addEventListener('click', () => writeConfig());
+  const onCh2Toggle = (el) => {
+    if (el && el.checked && $('chkHrAdvEnable') && !$('chkHrAdvEnable').checked) {
+      $('chkHrAdvEnable').checked = true;
+      toast('已自动勾选通道 ① (EP3 独立心率广播)');
+    }
+  };
+  if ($('chkHrFtmsEp0')) $('chkHrFtmsEp0').addEventListener('change', (e) => onCh2Toggle(e.target));
+  if ($('chkHrFtmsEp1')) $('chkHrFtmsEp1').addEventListener('change', (e) => onCh2Toggle(e.target));
+  if ($('chkOfflineAllow')) {
+    $('chkOfflineAllow').addEventListener('change', () => {
+      if ($('chkOfflineAllow').checked && cfg.simMode !== 2) {
+        cfg.simMode = 2;
+        syncChoices('simModeChoices', 2);
+        $('cardSynth').style.opacity = '1';
+        $('cardScale').style.opacity = '0.78';
+        updateBanner();
+        toast('已自动切换为「纯模拟发射」模式');
+      }
+    });
+  }
   if ($('btnReconnectHr')) $('btnReconnectHr').addEventListener('click', () => sendCmd([0x09], '已触发心率源重连'));
   if ($('btnStatusReconnectHr')) $('btnStatusReconnectHr').addEventListener('click', () => sendCmd([0x09], '已触发心率源重连'));
   $('inSmoothS').addEventListener('input', (e) => $('lblSmoothS').textContent = Number(e.target.value) > 0 ? `${e.target.value} 秒平滑` : '0 秒 (关闭)');
@@ -2365,7 +2399,15 @@ if (typeof document !== 'undefined') {
     writeConfig();
   });
   $('btnApplyUp').addEventListener('click', () => writeConfig());
-  $('btnApplyDown').addEventListener('click', () => writeConfig());
+  $('btnApplyDown').addEventListener('click', () => {
+    if ($('chkOfflineAllow') && $('chkOfflineAllow').checked && cfg.simMode !== 2) {
+      cfg.simMode = 2;
+      syncChoices('simModeChoices', 2);
+      $('cardSynth').style.opacity = '1';
+      $('cardScale').style.opacity = '0.78';
+    }
+    writeConfig();
+  });
   $('btnApplyDev').addEventListener('click', () => writeConfig());
   $('inScanFilter').addEventListener('input', renderScanList);
   $('chkScanFtmsOnly').addEventListener('change', renderScanList);

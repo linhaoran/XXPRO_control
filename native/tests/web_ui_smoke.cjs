@@ -350,7 +350,25 @@ vm.runInNewContext(jsSrc, sandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.deepStrictEqual(writtenCmds[cmdCountBefore], [0x09]);
 
-  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3, Status page, HR relay dual-channel, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
+  // 10. Channel 2 status card, auto-check channel 1, and auto-switch synthetic mode on offline allow
+  assert.strictEqual(byId.get('dnCh2Badge').textContent, '透传中');
+  assert(byId.get('dnCh2Ep0').textContent.includes('148'));
+  assert.strictEqual(byId.get('dnCh2Ep1').textContent, '关闭');
+  assert.strictEqual(byId.get('dnCh2Ep3Link').textContent, '已联动开启');
+
+  byId.get('chkHrAdvEnable').checked = false;
+  byId.get('chkHrFtmsEp1').checked = true;
+  byId.get('chkHrFtmsEp1').dispatch('change');
+  assert.strictEqual(byId.get('chkHrAdvEnable').checked, true);
+
+  byId.get('chkOfflineAllow').checked = true;
+  byId.get('chkOfflineAllow').dispatch('change');
+  byId.get('btnApplyDown').click();
+  await new Promise((r) => setTimeout(r, 30));
+  decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
+  assert.strictEqual(decodedCfg.simMode, 2);
+
+  console.log('PASS: web_ui_smoke.cjs (E2E mock WebBLE connect, 76B state w/ EP3+Ch2, Status page, HR relay auto-link, offline->synth, CMD 0x06-0x09/0x11/0x1F/0x20-0x22, HUD, Zones, TSS)');
 })().catch((e) => {
   console.error(e);
   process.exit(1);
