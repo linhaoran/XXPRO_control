@@ -29,17 +29,15 @@
   <div id="modeBanner" class="banner"></div>
 
   <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="live">仪表盘</button>
-    <button class="tab" data-tab="status">状态</button>
-    <button class="tab" data-tab="upstream">上行设定</button>
-    <button class="tab" data-tab="downstream">下行管理</button>
+    <button class="tab active" data-tab="live">骑行仪表</button>
+    <button class="tab" data-tab="status">状态总览</button>
+    <button class="tab" data-tab="routing">转发设置</button>
     <button class="tab" data-tab="manual">骑行台直控</button>
-    <button class="tab" data-tab="logs">日志与设备</button>
-    <button class="tab" data-tab="qa">实机验收</button>
+    <button class="tab" data-tab="tools">工具与日志</button>
   </nav>
 
   <main class="container">
-    <!-- TAB 1: LIVE DASHBOARD -->
+    <!-- TAB 1: LIVE RIDE DASHBOARD -->
     <section id="tab-live" class="tab-panel active">
       <div class="card">
         <h2>
@@ -73,6 +71,15 @@
             <div class="sub">HRS: <span id="mHrsSub">否</span> · CPS: <span id="mCpsSub">否</span></div>
           </div>
         </div>
+        <div id="liveQuickBar" class="quick-strip">
+          <div class="quick-items">
+            <span>真机：<b id="stTrainer">未连接</b></span>
+            <span>信号：<b id="stRssiTrainer">—</b></span>
+            <span>控制权：<b id="stOwner">无</b></span>
+            <span>模式：<b id="stActiveMode">空闲</b></span>
+          </div>
+          <button type="button" id="btnGotoStatus" class="btn sm">查看完整状态 →</button>
+        </div>
       </div>
 
       <div class="card">
@@ -92,40 +99,9 @@
         </div>
       </div>
 
-      <div class="grid-2" id="liveExtraGrid">
-        <div class="card">
-          <h2>连接拓扑与信号强度 (RSSI)</h2>
-          <div class="stat-kv">
-            <div class="kv"><span>上游真机</span><b id="stTrainer">未连接</b></div>
-            <div class="kv"><span>真机 RSSI</span><b id="stRssiTrainer">—</b></div>
-            <div class="kv"><span>在线客户端</span><b id="stClients">0</b></div>
-            <div class="kv"><span>EP0 智骑 (镜像)</span><b id="stEp0">离线</b></div>
-            <div class="kv"><span>EP1 MyWhoosh</span><b id="stEp1">离线</b></div>
-            <div class="kv"><span>EP3 独立心率广播</span><b id="stEp3">已关闭</b></div>
-            <div class="kv"><span>FTMS 心率传输</span><b id="stHrsCfg">已关闭</b></div>
-            <div class="kv"><span>上游心率带</span><b id="stHrStrap">未启用</b></div>
-            <div class="kv"><span>EP0 / EP1 RSSI</span><b id="stRssiEps">—</b></div>
-            <div class="kv"><span>当前控制权</span><b id="stOwner">无</b></div>
-            <div class="kv"><span>FTMS Granted</span><b id="stGranted">否</b></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <h2>当前阻力目标与真机能力</h2>
-          <div class="stat-kv">
-            <div class="kv"><span>当前模式</span><b id="stActiveMode">空闲</b></div>
-            <div class="kv"><span>ERG 目标功率</span><b id="stActiveErg">—</b></div>
-            <div class="kv"><span>SIM 当前坡度</span><b id="stActiveGrade">—</b></div>
-            <div class="kv"><span>基础阻力等级</span><b id="stActiveRes">—</b></div>
-            <div class="kv"><span>真机功率范围</span><b id="stRange">—</b></div>
-            <div class="kv"><span>支持能力</span><b id="stCaps">—</b></div>
-          </div>
-        </div>
-      </div>
-
       <div class="card">
         <h2>
-          骑行会话统计与数据核对
+          骑行会话统计与导出
           <div class="btn-row">
             <button id="btnSessToggle" class="btn primary sm">开始记录</button>
             <button id="btnSessTcx" class="btn blue sm">导出 .tcx</button>
@@ -145,33 +121,16 @@
           <div class="kv"><span>控制 RTT 延迟</span><b id="ssRtt">— ms</b></div>
         </div>
       </div>
-
-      <div class="card" id="cardSysHealth">
-        <h2>
-          系统健康与收发统计（同步串口 STAT）
-          <div class="btn-row">
-            <button id="btnResetCounters" class="btn sm">清零统计计数</button>
-          </div>
-        </h2>
-        <div class="stat-kv">
-          <div class="kv"><span>芯片 / 运行时长</span><b id="stUptime">—</b></div>
-          <div class="kv"><span>上次启动原因</span><b id="stReset">—</b></div>
-          <div class="kv"><span>剩余堆 / 最低</span><b id="stHeap">—</b></div>
-          <div class="kv"><span>接收帧 rx</span><b id="stRx">0</b></div>
-          <div class="kv"><span>转发 tx0 / tx1</span><b id="stTx">0 / 0</b></div>
-          <div class="kv"><span>指令 ok / req</span><b id="stOkReq">0 / 0</b></div>
-          <div class="kv"><span>丢包 / 错误 / 合并</span><b id="stErrs">0 / 0 / 0</b></div>
-          <div class="kv"><span>队列 / 真机掉线 / 按键</span><b id="stQLost">0 / 0 / 0</b></div>
-        </div>
-      </div>
     </section>
 
-    <!-- TAB 2: UNIFIED UPSTREAM / DOWNSTREAM STATUS PAGE -->
+    <!-- TAB 2: UNIFIED STATUS OVERVIEW -->
     <section id="tab-status" class="tab-panel">
       <div class="card">
         <h2>
           系统运行总览与实时信号流向
           <div class="btn-row">
+            <button type="button" id="btnStatusReconnectTrainer" class="btn sm">重连骑行台</button>
+            <button type="button" id="btnStatusGotoRouting" class="btn sm blue">前往转发设置</button>
             <span id="ovStateBadge" class="badge">等待连接</span>
           </div>
         </h2>
@@ -339,16 +298,41 @@
           </div>
         </div>
       </div>
+
+      <div class="card" id="cardSysHealth">
+        <h2>
+          系统健康与收发统计（同步串口 STAT）
+          <div class="btn-row">
+            <button id="btnResetCounters" class="btn sm">清零统计计数</button>
+          </div>
+        </h2>
+        <div class="stat-kv">
+          <div class="kv"><span>芯片 / 运行时长</span><b id="stUptime">—</b></div>
+          <div class="kv"><span>上次启动原因</span><b id="stReset">—</b></div>
+          <div class="kv"><span>剩余堆 / 最低</span><b id="stHeap">—</b></div>
+          <div class="kv"><span>接收帧 rx</span><b id="stRx">0</b></div>
+          <div class="kv"><span>转发 tx0 / tx1</span><b id="stTx">0 / 0</b></div>
+          <div class="kv"><span>指令 ok / req</span><b id="stOkReq">0 / 0</b></div>
+          <div class="kv"><span>丢包 / 错误 / 合并</span><b id="stErrs">0 / 0 / 0</b></div>
+          <div class="kv"><span>队列 / 真机掉线 / 按键</span><b id="stQLost">0 / 0 / 0</b></div>
+        </div>
+      </div>
     </section>
 
-    <!-- TAB 3: UPSTREAM (TRAINER TARGET, WILDCARD SCAN & POWER SCALING) -->
-    <section id="tab-upstream" class="tab-panel">
+    <!-- TAB 3: UNIFIED ROUTING SETTINGS (TRAINER + HR RELAY + POLICY + COLLAPSIBLE SIM) -->
+    <section id="tab-routing" class="tab-panel">
+      <!-- Block 1: Trainer Bridge -->
       <div class="card">
         <h2>
-          上行目标连接与通配符搜索
-          <button type="button" id="btnScanBle" class="btn sm blue">扫描附近骑行台 (5s)</button>
+          1. 骑行台桥接（上行目标与下行端点）
+          <div class="btn-row">
+            <button type="button" id="btnScanBle" class="btn sm blue">扫描骑行台 (5s)</button>
+            <button type="button" id="btnReconnectTrainer" class="btn sm">重连上游真机</button>
+            <button type="button" id="btnResetEps" class="btn sm">断开下游刷新权限</button>
+          </div>
         </h2>
-        <p class="hint">指定要桥接的骑行台蓝牙广播名，支持通配符 <code>*</code>（匹配任意字符）和 <code>?</code>（匹配单个字符），大小写不敏感。例如 <code>Think XX01*</code>、<code>*KICKR*</code>。也可先扫描后一键「设为目标」。</p>
+        <p class="hint">配置目标骑行台（支持通配符 <code>*</code> / <code>?</code>）及下行广播端点。修改任意选项后，请点击页面底部弹出的「立即应用并保存」使其生效并自动写入 Flash。</p>
+
         <div class="grid-2">
           <div class="field">
             <label>目标骑行台名称 / 通配符匹配规则</label>
@@ -365,7 +349,7 @@
             <input id="inScanFilter" type="text" maxlength="24" placeholder="如 *Think*、*KICKR*（留空显示全部）">
           </div>
           <label class="toggle" style="margin-top:22px">
-            <div><span>仅显示 FTMS (0x1826) 骑行台</span><small>隐藏耳机/手表等无关蓝牙设备</small></div>
+            <div><span>仅显示 FTMS (0x1826) 骑行台</span><small>过滤结果（本地记忆）</small></div>
             <input id="chkScanFtmsOnly" type="checkbox">
           </label>
         </div>
@@ -374,37 +358,69 @@
           <div><span>自动重连上游骑行台</span><small>断线或开机后自动扫描并连接匹配目标</small></div>
           <input id="chkAutoReconn" type="checkbox" checked>
         </label>
-        <div class="btn-row" style="margin-top:10px">
-          <button id="btnApplyDev" class="btn primary">应用上行目标</button>
-          <button id="btnReconnectTrainer" class="btn">重连上游真机</button>
+
+        <div class="ep-grid-2" style="margin-top:12px">
+          <div class="ep-card">
+            <div class="ep-head">
+              <div>
+                <strong>EP0 · 镜像观察端</strong>
+                <small>智骑 App / 佳明表 / 码表（FTMS / CPS / CSC）</small>
+              </div>
+              <label class="ep-switch">
+                <input id="chkEp0Enable" type="checkbox" checked>
+                <span>启用</span>
+              </label>
+            </div>
+            <div class="field" style="margin:8px 0 6px">
+              <label>EP0 自定义广播名（留空同步上行目标）</label>
+              <input id="inEp0Name" type="text" maxlength="22" placeholder="留空 = 自动与上行目标同步">
+            </div>
+            <div class="ep-meta">当前生效：<code id="ep0EffName">Think XX01-1004014</code></div>
+            <div class="ep-rule">可见 ASCII，建议 ≤ 18 字节（最长 22 字节）；修改后点击底部「立即应用并保存」。</div>
+          </div>
+
+          <div class="ep-card">
+            <div class="ep-head">
+              <div>
+                <strong>EP1 · 第三方控阻端</strong>
+                <small>MyWhoosh / Zwift 等控阻骑行 App</small>
+              </div>
+              <label class="ep-switch">
+                <input id="chkEp1Enable" type="checkbox" checked>
+                <span>启用</span>
+              </label>
+            </div>
+            <div class="field" style="margin:8px 0 6px">
+              <label>EP1 自定义广播名（1–19 字节 ASCII）</label>
+              <input id="inCtrlName" type="text" maxlength="19" value="XXPRO-CTRL">
+            </div>
+            <div class="ep-rule">建议与 EP0 不同以便在 App 列表里区分；EP2（<code>XXPRO-CFG</code>）为控制台常驻管理通道，不可关闭。</div>
+          </div>
         </div>
       </div>
 
+      <!-- Block 2: All-in-one Heart Rate Relay -->
       <div class="card">
         <h2>
-          上行心率信号连接与搜索
+          2. 心率转发（上行心率源 · 双通道输出 · 模拟测试）
           <div class="btn-row">
+            <button type="button" id="btnScanHr" class="btn sm blue">扫描心率广播 (5s)</button>
             <button type="button" id="btnReconnectHr" class="btn sm">重连心率源</button>
-            <button type="button" id="btnApplyHr" class="btn sm primary">应用上行心率设置</button>
           </div>
         </h2>
         <label class="toggle hrs-toggle">
           <div>
             <span>上行心率信号开关（心率带 / 运动手表广播）</span>
-            <small>开启后自动连接选定的 BLE 心率源（<code>0x180D / 0x2A37</code>），开关状态与最近 3 个连接过的心率源自动保存到板卡 Flash，按最近时间顺序回连。</small>
+            <small>开关与最近 3 个心率源自动保存到 Flash，开机按最近时间顺序阶梯回连。切换此开关会立即生效。</small>
           </div>
           <input id="chkExposeHrs" type="checkbox">
         </label>
 
         <div id="hrPanelBody" class="hr-panel-body">
           <div class="hr-step">
-            <div class="hr-step-title">
-              <strong>搜索并选定附近心率广播信号（BLE HRS 0x180D）</strong>
-              <button type="button" id="btnScanHr" class="btn sm blue">扫描附近心率广播 (5s)</button>
-            </div>
             <div class="grid-2">
               <div class="field">
-                <label>目标心率广播名称 / 通配符（留空则不连接）</label>
+                <label>目标心率广播名称 / 通配符（留空不连接）</label>
                 <input id="inHrName" type="text" maxlength="23" placeholder="如 XOSS*、X2PRO*、Forerunner*">
               </div>
               <div class="field">
@@ -413,135 +429,23 @@
               </div>
             </div>
             <label class="toggle">
-              <div><span>仅显示标准心率广播设备 (0x180D)</span><small>隐藏不含心率服务的无关蓝牙设备</small></div>
+              <div><span>仅显示标准心率广播设备 (0x180D)</span><small>隐藏不含心率服务的无关蓝牙设备（本地记忆）</small></div>
               <input id="chkScanHrsOnly" type="checkbox" checked>
             </label>
-            <div class="field">
-              <label>最近连接的心率源（按最近顺序，最多 3 个，自动保存）</label>
+            <div class="field" style="margin-bottom:6px">
+              <label>最近连接的心率源（最多 3 个，点击一键切换）</label>
               <div id="hrRecentList" class="btn-row"></div>
             </div>
             <div id="hrScanList" class="scan-list"></div>
           </div>
         </div>
-      </div>
 
-      <div class="card">
-        <h2>上行骑行台数据模式（功率模拟 / 缩放）</h2>
-        <p class="hint">决定板卡对真机上行遥测的处理方式，可选择原样直通、按倍率与偏置缩放，或切换为纯模拟输出（具体模拟目标在「下行管理」中调整）。</p>
-        <div class="choice-grid" id="simModeChoices">
-          <button type="button" class="choice" data-val="0">
-            <strong>真实直通（默认）</strong>
-            <small>原样转发真机速度、踏频与功率</small>
-          </button>
-          <button type="button" class="choice" data-val="1">
-            <strong>真实缩放 / 偏置</strong>
-            <small>按倍率与固定瓦数偏置实时改写转发</small>
-          </button>
-          <button type="button" class="choice" data-val="2">
-            <strong>纯模拟发射</strong>
-            <small>由 ESP32 定时合成数据，支持无真机测试</small>
-          </button>
-        </div>
-      </div>
-
-      <div class="card" id="cardScale">
-        <h2>真机数据缩放、偏置与功率平滑</h2>
-        <div class="field">
-          <label>功率滚动平滑窗口（0=原始瞬时，常用 3s） <b id="lblSmoothS">0 秒 (关闭)</b></label>
-          <input id="inSmoothS" type="range" min="0" max="10" step="1" value="0">
-        </div>
-        <div class="grid-2">
-          <div class="field">
-            <label>功率倍率 <b id="lblScaleW">1.00x (100%)</b></label>
-            <input id="inScaleW" type="range" min="25" max="300" step="1" value="100">
-          </div>
-          <div class="field">
-            <label>功率固定偏置 (W) <b id="lblOffW">0 W</b></label>
-            <input id="inOffW" type="range" min="-200" max="200" step="1" value="0">
-          </div>
-          <div class="field">
-            <label>踏频倍率 <b id="lblScaleCad">1.00x (100%)</b></label>
-            <input id="inScaleCad" type="range" min="50" max="200" step="1" value="100">
-          </div>
-          <div class="field">
-            <label>速度倍率 <b id="lblScaleSpd">1.00x (100%)</b></label>
-            <input id="inScaleSpd" type="range" min="50" max="200" step="1" value="100">
-          </div>
-        </div>
-        <label class="toggle">
-          <div><span>ERG 目标功率反向折算</span><small>上报功率放大时，按同比例缩小发往真机的 ERG 目标（默认关闭）</small></div>
-          <input id="chkErgRev" type="checkbox">
-        </label>
-        <label class="toggle">
-          <div><span>断电保留模拟/缩放设置</span><small>默认关闭：下次重启自动恢复「真实直通」，防止误用</small></div>
-          <input id="chkPersistSim" type="checkbox">
-        </label>
-        <div class="btn-row" style="margin-top:10px">
-          <button id="btnApplyUp" class="btn primary">应用缩放/模式</button>
-          <button id="btnRestorePass" class="btn warn">一键恢复直通 (1.0x)</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 3: DOWNSTREAM (ENDPOINT PURPOSES, NAMING, ENABLE/DISABLE, AUTHORITY & SIM) -->
-    <section id="tab-downstream" class="tab-panel">
-      <div class="card">
-        <h2>下行各路信号管理（用途、命名与要求、启停）</h2>
-        <p class="hint">ESP32 同时对外提供 3 路独立 BLE 地址与扩展广播。关闭某路下行后，会立即停止其广播并断开当前连接。</p>
-
-        <div class="ep-grid">
+        <div class="ep-grid-2" style="margin-top:10px">
           <div class="ep-card">
             <div class="ep-head">
               <div>
-                <strong>EP0 · 镜像观察端</strong>
-                <small>用途：智骑 App / 佳明表 / 码表（默认只读，广播 FTMS / CPS / CSC）</small>
-              </div>
-              <label class="ep-switch">
-                <input id="chkEp0Enable" type="checkbox" checked>
-                <span>启用</span>
-              </label>
-            </div>
-            <div class="field" style="margin:8px 0 6px">
-              <label>EP0 自定义广播名（留空则默认与上行信号相同）</label>
-              <input id="inEp0Name" type="text" maxlength="22" placeholder="留空 = 自动与上行目标同步">
-            </div>
-            <div class="ep-meta">当前生效广播名：<code id="ep0EffName">Think XX01-1004014</code></div>
-            <div class="ep-rule">默认留空时与上行目标同步（通配符连上真机后自动镜像，未连上前暂用 <code>XXPRO-VIEW</code>）；填写自定义名（可见 ASCII，建议 ≤ 18 字节以完整携带 FTMS/CPS/CSC，最长 22 字节）后将复制上行信号并以自定义名广播。</div>
-          </div>
-
-          <div class="ep-card">
-            <div class="ep-head">
-              <div>
-                <strong>EP1 · 第三方控阻端</strong>
-                <small>用途：MyWhoosh / Zwift 等控阻骑行 App（默认控阻）</small>
-              </div>
-              <label class="ep-switch">
-                <input id="chkEp1Enable" type="checkbox" checked>
-                <span>启用</span>
-              </label>
-            </div>
-            <div class="field" style="margin:8px 0 6px">
-              <label>EP1 自定义广播名</label>
-              <input id="inCtrlName" type="text" maxlength="19" value="XXPRO-CTRL">
-            </div>
-            <div class="ep-rule">命名要求：可见 ASCII 字符 1–19 字节（禁止中文/控制字符），建议与 EP0 不同以便在 App 列表里区分。</div>
-          </div>
-
-          <div class="ep-card ep-admin">
-            <div class="ep-head">
-              <div>
-                <strong>EP2 · Web 管理端（XXPRO-CFG）</strong>
-                <small>用途：本控制台专属配置/日志通道（开机即广播，常驻开启不可关闭）</small>
-              </div>
-              <span class="badge ok">常驻</span>
-            </div>
-          </div>
-
-          <div class="ep-card">
-            <div class="ep-head">
-              <div>
-                <strong>EP3 · 独立蓝牙心率广播（通道 ①）</strong>
-                <small>用途：单独模拟标准 BLE 心率带（仅 0x180D，独立 MAC，彻底隔离 EP1 防 0 bpm 冲突）</small>
+                <strong>通道 ① · EP3 独立蓝牙心率广播</strong>
+                <small>仅暴露 0x180D，独立 MAC，彻底防 0 bpm 冲突</small>
               </div>
               <label class="ep-switch">
                 <input id="chkHrAdvEnable" type="checkbox">
@@ -549,53 +453,51 @@
               </label>
             </div>
             <div class="field" style="margin:8px 0 6px">
-              <label>EP3 自定义广播名（可见 ASCII，1–18 字节）</label>
+              <label>EP3 自定义广播名（1–18 字节 ASCII）</label>
               <input id="inHrAdvName" type="text" maxlength="18" value="XXPRO-HR">
             </div>
             <label class="toggle" style="margin-bottom:0">
-              <div><span>无有效心率时暂停 EP3 广播</span><small>避免心率带摘下或超时后仍广播空心率设备</small></div>
+              <div><span>无有效心率时暂停 EP3 广播</span><small>摘下心率带或超时后隐藏空设备</small></div>
               <input id="chkHrPauseZero" type="checkbox">
+            </label>
+          </div>
+
+          <div class="ep-card">
+            <div class="ep-head" style="margin-bottom:8px">
+              <div>
+                <strong>通道 ② · 嵌入骑行台信号 (0x2AD2 Bit 9)</strong>
+                <small>勾选任一通道 ② 项将自动联动开启通道 ①；无有效心率时自动静默</small>
+              </div>
+            </div>
+            <label class="toggle">
+              <div><span>嵌入 EP0 智骑 / 码表</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
+              <input id="chkHrFtmsEp0" type="checkbox">
+            </label>
+            <label class="toggle" style="margin-bottom:0">
+              <div><span>嵌入 EP1 MyWhoosh</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
+              <input id="chkHrFtmsEp1" type="checkbox">
             </label>
           </div>
         </div>
 
-        <div class="btn-row" style="margin-top:10px">
-          <button id="btnApplyDown" class="btn primary">立即应用下行设置</button>
-          <button id="btnResetEps" class="btn">断开下游 App 刷新权限</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>
-          心率转发与模拟输出（双通道独立可选）
-          <button type="button" id="btnApplySimHr" class="btn sm primary">应用心率设置</button>
-        </h2>
-        <p class="hint">下行心率支持自由组合：可单选 ① 独立蓝牙心率广播（上方 EP3）、单选 ② 嵌入骑行台信号（下方 FTMS 勾选）、双开或全关。无有效心率（0 bpm）时自动静默，不向 App 推送虚假 0 bpm。</p>
-        <div class="grid-2" style="margin-bottom:8px">
-          <label class="toggle">
-            <div><span>通道 ②：嵌入 EP0 智骑 / 码表 (0x2AD2)</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
-            <input id="chkHrFtmsEp0" type="checkbox">
+        <div class="hr-sim-box">
+          <label class="toggle hrs-toggle" style="margin-bottom:8px">
+            <div>
+              <span>启用心率模拟（50–220 bpm 测试源）</span>
+              <small>开关不保存（重启关闭），上次选择的数值保留在本地。打开后自动关闭上行心率连接并立即生效。</small>
+            </div>
+            <input id="chkSimHrEnable" type="checkbox">
           </label>
-          <label class="toggle">
-            <div><span>通道 ②：嵌入 EP1 MyWhoosh (0x2AD2)</span><small>写入 FTMS Bit 9（9 字节包）</small></div>
-            <input id="chkHrFtmsEp1" type="checkbox">
-          </label>
-        </div>
-        <label class="toggle hrs-toggle">
-          <div>
-            <span>启用心率模拟（50–220 bpm 测试源）</span>
-            <small>打开模拟时自动关闭上行心率源连接，并按下方滑块数值输出至已启用的通道 ① / ②。</small>
+          <div class="field" style="margin-bottom:0">
+            <label>模拟心率 (50–220 bpm) <b id="lblSynthHr">关闭</b></label>
+            <input id="inSynthHr" type="range" min="50" max="220" step="1" value="140">
           </div>
-          <input id="chkSimHrEnable" type="checkbox">
-        </label>
-        <div class="field" style="margin-bottom:0">
-          <label>模拟心率 (50–220 bpm) <b id="lblSynthHr">关闭</b></label>
-          <input id="inSynthHr" type="range" min="50" max="220" step="1" value="140">
         </div>
       </div>
 
+      <!-- Block 3: Control Authority & Safety Limits -->
       <div class="card">
-        <h2>各路 App 控制权仲裁与安全限幅</h2>
+        <h2>3. 控阻仲裁与安全限幅</h2>
         <p class="hint">指定由 EP1（MyWhoosh）、EP0（智骑）、双端自动先到先得（Auto）、网页手动接管或全只读锁定控制骑行台阻力。</p>
         <div class="choice-grid" id="ctrlModeChoices">
           <button type="button" class="choice" data-val="0">
@@ -642,65 +544,120 @@
             <input id="chkMergeDups" type="checkbox" checked>
           </label>
         </div>
-        <div class="btn-row" style="margin-top:10px">
-          <button id="btnApplyPolicy" class="btn primary">立即应用控制权</button>
-          <button id="btnApplyPolicy2" class="btn">应用安全限幅</button>
-          <button id="btnSaveNvsPolicy" class="btn blue">保存到 Flash (NVS)</button>
-        </div>
       </div>
 
-      <div class="card" id="cardSynth">
-        <h2>下行信号模拟与作用范围（4 Hz 推送）</h2>
-        <div class="grid-2" style="margin-bottom:8px">
-          <label class="toggle">
-            <div><span>作用于 EP0（智骑 App）</span><small>控制模拟/缩放是否生效于 EP0</small></div>
-            <input id="chkScope0" type="checkbox" checked>
-          </label>
-          <label class="toggle">
-            <div><span>作用于 EP1（MyWhoosh）</span><small>控制模拟/缩放是否生效于 EP1</small></div>
-            <input id="chkScope1" type="checkbox" checked>
-          </label>
-        </div>
-        <div class="grid-2">
-          <div class="field">
-            <label>模拟功率 (W) <b id="lblSynthW">150 W</b></label>
-            <input id="inSynthW" type="range" min="0" max="1000" step="5" value="150">
+      <!-- Block 4: Collapsible Simulation / Scale / Offline Debug -->
+      <details id="secSimDebug" class="fold-card">
+        <summary>
+          <span>4. 模拟、缩放与离线调试（低频项）</span>
+          <span id="simDebugBadge" class="badge">真实直通</span>
+        </summary>
+        <div class="fold-body">
+          <div class="btn-row" style="justify-content:space-between;margin-bottom:10px">
+            <span class="hint" style="margin:0">非直通模式默认重启后复位，除非勾选下方「断电保留模拟/缩放设置」。</span>
+            <button type="button" id="btnRestorePass" class="btn warn sm">一键恢复直通 (1.0x)</button>
           </div>
-          <div class="field">
-            <label>模拟踏频 (rpm) <b id="lblSynthCad">85 rpm</b></label>
-            <input id="inSynthCad" type="range" min="0" max="160" step="1" value="85">
+          <div class="choice-grid" id="simModeChoices">
+            <button type="button" class="choice" data-val="0">
+              <strong>真实直通（默认）</strong>
+              <small>原样转发真机速度、踏频与功率</small>
+            </button>
+            <button type="button" class="choice" data-val="1">
+              <strong>真实缩放 / 偏置</strong>
+              <small>按倍率与固定瓦数偏置实时改写转发</small>
+            </button>
+            <button type="button" class="choice" data-val="2">
+              <strong>纯模拟发射</strong>
+              <small>由 ESP32 定时合成数据，支持无真机测试</small>
+            </button>
           </div>
-          <div class="field">
-            <label>模拟速度 (km/h) <b id="lblSynthSpd">30.0 km/h</b></label>
-            <input id="inSynthSpd" type="range" min="0" max="7000" step="50" value="3000">
+
+          <div class="grid-2" style="margin-bottom:8px">
+            <label class="toggle">
+              <div><span>作用于 EP0（智骑 App）</span><small>控制模拟/缩放是否生效于 EP0</small></div>
+              <input id="chkScope0" type="checkbox" checked>
+            </label>
+            <label class="toggle">
+              <div><span>作用于 EP1（MyWhoosh）</span><small>控制模拟/缩放是否生效于 EP1</small></div>
+              <input id="chkScope1" type="checkbox" checked>
+            </label>
+          </div>
+
+          <div class="sub-panel" id="cardScale">
+            <h3>真机数据缩放、偏置与功率平滑</h3>
+            <div class="field">
+              <label>功率滚动平滑窗口（始终自动保存至 Flash） <b id="lblSmoothS">0 秒 (关闭)</b></label>
+              <input id="inSmoothS" type="range" min="0" max="10" step="1" value="0">
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>功率倍率 <b id="lblScaleW">1.00x (100%)</b></label>
+                <input id="inScaleW" type="range" min="25" max="300" step="1" value="100">
+              </div>
+              <div class="field">
+                <label>功率固定偏置 (W) <b id="lblOffW">0 W</b></label>
+                <input id="inOffW" type="range" min="-200" max="200" step="1" value="0">
+              </div>
+              <div class="field">
+                <label>踏频倍率 <b id="lblScaleCad">1.00x (100%)</b></label>
+                <input id="inScaleCad" type="range" min="50" max="200" step="1" value="100">
+              </div>
+              <div class="field">
+                <label>速度倍率 <b id="lblScaleSpd">1.00x (100%)</b></label>
+                <input id="inScaleSpd" type="range" min="50" max="200" step="1" value="100">
+              </div>
+            </div>
+            <label class="toggle">
+              <div><span>ERG 目标功率反向折算</span><small>上报功率放大时，按同比例缩小发往真机的 ERG 目标</small></div>
+              <input id="chkErgRev" type="checkbox">
+            </label>
+            <label class="toggle" style="margin-bottom:0">
+              <div><span>断电保留模拟/缩放设置</span><small>默认关闭：下次重启自动恢复「真实直通」，防止误用</small></div>
+              <input id="chkPersistSim" type="checkbox">
+            </label>
+          </div>
+
+          <div class="sub-panel" id="cardSynth">
+            <h3>纯模拟发射与离线广播（4 Hz 推送）</h3>
+            <div class="grid-3">
+              <div class="field">
+                <label>模拟功率 (W) <b id="lblSynthW">150 W</b></label>
+                <input id="inSynthW" type="range" min="0" max="1000" step="5" value="150">
+              </div>
+              <div class="field">
+                <label>模拟踏频 (rpm) <b id="lblSynthCad">85 rpm</b></label>
+                <input id="inSynthCad" type="range" min="0" max="160" step="1" value="85">
+              </div>
+              <div class="field">
+                <label>模拟速度 (km/h) <b id="lblSynthSpd">30.0 km/h</b></label>
+                <input id="inSynthSpd" type="range" min="0" max="7000" step="50" value="3000">
+              </div>
+            </div>
+            <div id="rampStatus" class="ramp-status"></div>
+            <div class="btn-row" style="margin-bottom:10px">
+              <button type="button" class="btn sm preset-synth" data-w="0" data-c="0" data-h="72">滑行 0W</button>
+              <button type="button" class="btn sm preset-synth" data-w="100" data-c="78" data-h="122">恢复 100W</button>
+              <button type="button" class="btn sm preset-synth" data-w="150" data-c="85" data-h="138">有氧 150W</button>
+              <button type="button" class="btn sm preset-synth" data-w="200" data-c="90" data-h="154">甜区 200W</button>
+              <button type="button" class="btn sm preset-synth" data-w="260" data-c="94" data-h="168">阈值 260W</button>
+              <button type="button" class="btn sm preset-synth" data-w="380" data-c="105" data-h="182">冲刺 380W</button>
+              <button type="button" id="btnRampTest" class="btn warn sm">启动阶梯自动测试</button>
+            </div>
+            <label class="toggle">
+              <div><span>允许无真机离线广播</span><small>勾选后自动切至「纯模拟发射」，无需真机即可在桌面联调</small></div>
+              <input id="chkOfflineAllow" type="checkbox">
+            </label>
+            <label class="toggle">
+              <div><span>自然微幅波动（±3 W / ±2 rpm）</span><small>避免骑行 App 将恒定数值判定为传感器卡死</small></div>
+              <input id="chkJitter" type="checkbox">
+            </label>
+            <label class="toggle" style="margin-bottom:0">
+              <div><span>按功率自动估算速度</span><small>模拟或缩放模式下按平路模型自动计算合理车速</small></div>
+              <input id="chkAutoSpeed" type="checkbox" checked>
+            </label>
           </div>
         </div>
-        <div id="rampStatus" class="ramp-status"></div>
-        <div class="btn-row" style="margin-bottom:12px">
-          <button type="button" class="btn sm preset-synth" data-w="0" data-c="0" data-h="72">滑行 0W</button>
-          <button type="button" class="btn sm preset-synth" data-w="100" data-c="78" data-h="122">恢复 100W</button>
-          <button type="button" class="btn sm preset-synth" data-w="150" data-c="85" data-h="138">有氧 150W</button>
-          <button type="button" class="btn sm preset-synth" data-w="200" data-c="90" data-h="154">甜区 200W</button>
-          <button type="button" class="btn sm preset-synth" data-w="260" data-c="94" data-h="168">阈值 260W</button>
-          <button type="button" class="btn sm preset-synth" data-w="380" data-c="105" data-h="182">冲刺 380W</button>
-          <button type="button" id="btnRampTest" class="btn warn sm">启动阶梯自动测试</button>
-        </div>
-        <label class="toggle">
-          <div><span>允许无真机离线广播</span><small>不连骑行台真机也能拉起智骑/MyWhoosh 广播并在桌面联调</small></div>
-          <input id="chkOfflineAllow" type="checkbox">
-        </label>
-        <label class="toggle">
-          <div><span>自然微幅波动（±3 W / ±2 rpm）</span><small>避免骑行 App 将恒定数值判定为传感器卡死</small></div>
-          <input id="chkJitter" type="checkbox">
-        </label>
-        <label class="toggle">
-          <div><span>按功率自动估算速度</span><small>模拟或缩放模式下按平路模型自动计算合理车速</small></div>
-          <input id="chkAutoSpeed" type="checkbox" checked>
-        </label>
-        <div class="btn-row" style="margin-top:10px">
-          <button id="btnApplySim" class="btn primary">立即生效模拟设置</button>
-        </div>
-      </div>
+      </details>
     </section>
 
     <!-- TAB 4: TRAINER DIRECT MANUAL CONTROL -->
@@ -784,7 +741,7 @@
 
       <div class="card">
         <h2>自定义 ERG 多段间歇训练（直控真机）</h2>
-        <p class="hint">格式为 <code>功率W 秒数s</code> 逗号分隔，例如 <code>100 20, 160 30, 220 30, 120 20</code>。运行时自动接管骑行台并按段下发 ERG。</p>
+        <p class="hint">格式为 <code>功率W 秒数s</code> 逗号分隔，例如 <code>100 20, 160 30, 220 30, 120 20</code>（课表文本本地自动记忆）。运行时自动接管骑行台并按段下发 ERG。</p>
         <div class="btn-row" style="margin-bottom:8px">
           <button type="button" class="btn sm wk-preset" data-plan="100 20, 150 20, 200 20, 150 20, 100 20">热身阶梯 (100s)</button>
           <button type="button" class="btn sm wk-preset" data-plan="120 30, 200 60, 120 30, 200 60, 100 30">甜区间歇 (3.5m)</button>
@@ -809,34 +766,52 @@
         </div>
       </div>
 
-      <div class="grid-2">
-        <div class="card">
-          <h2>基础阻力等级（0x04）</h2>
-          <p class="hint" id="resCapHint">根据真机 0x2ACC 能力位自动判断。若真机不支持阻力等级模式将由固件拒绝。</p>
-          <div class="field">
-            <label>阻力等级 (0.1 单位) <b id="lblManRes">20 (2.0)</b></label>
-            <input id="inManRes" type="range" min="0" max="100" step="1" value="20">
-          </div>
-          <button id="btnSendRes" class="btn full">下发基础阻力</button>
-        </div>
+      <details id="secAdvFtms" class="fold-card">
+        <summary>
+          <span>高级 FTMS 调试与控制权交还</span>
+          <span class="badge">0x04 / 原始指令</span>
+        </summary>
+        <div class="fold-body">
+          <div class="grid-2">
+            <div class="sub-panel">
+              <h3>基础阻力等级（0x04）</h3>
+              <p class="hint" id="resCapHint">根据真机 0x2ACC 能力位自动判断。若真机不支持阻力等级模式将由固件拒绝。</p>
+              <div class="field">
+                <label>阻力等级 (0.1 单位) <b id="lblManRes">20 (2.0)</b></label>
+                <input id="inManRes" type="range" min="0" max="100" step="1" value="20">
+              </div>
+              <button id="btnSendRes" class="btn full">下发基础阻力</button>
+            </div>
 
-        <div class="card">
-          <h2>基础 FTMS 启停控制</h2>
-          <p class="hint">直接向真机发送控制点基础指令，或在测试完成后交还控制权给骑行 App。</p>
-          <div class="btn-row" style="margin-bottom:10px">
-            <button type="button" class="btn sm raw-ftms" data-op="0">申请控制 (0x00)</button>
-            <button type="button" class="btn sm raw-ftms" data-op="7">开始/恢复 (0x07)</button>
-            <button type="button" class="btn sm raw-ftms" data-op="8" data-p="2">暂停 (0x08 02)</button>
-            <button type="button" class="btn sm raw-ftms" data-op="8" data-p="1">停止 (0x08 01)</button>
-            <button type="button" class="btn sm raw-ftms" data-op="1">复位 (0x01)</button>
+            <div class="sub-panel">
+              <h3>基础 FTMS 启停控制</h3>
+              <p class="hint">直接向真机发送控制点基础指令，或在测试完成后交还控制权给骑行 App。</p>
+              <div class="btn-row" style="margin-bottom:10px">
+                <button type="button" class="btn sm raw-ftms" data-op="0">申请控制 (0x00)</button>
+                <button type="button" class="btn sm raw-ftms" data-op="7">开始/恢复 (0x07)</button>
+                <button type="button" class="btn sm raw-ftms" data-op="8" data-p="2">暂停 (0x08 02)</button>
+                <button type="button" class="btn sm raw-ftms" data-op="8" data-p="1">停止 (0x08 01)</button>
+                <button type="button" class="btn sm raw-ftms" data-op="1">复位 (0x01)</button>
+              </div>
+              <button id="btnReleaseManual" class="btn warn full">释放网页接管，交还控制权给 EP1</button>
+            </div>
           </div>
-          <button id="btnReleaseManual" class="btn warn full">释放网页接管，交还控制权给 EP1</button>
         </div>
-      </div>
+      </details>
     </section>
 
-    <!-- TAB 5: LOGS & DEVICE SETTINGS -->
-    <section id="tab-logs" class="tab-panel">
+    <!-- TAB 5: TOOLS, PROFILES, LOGS, MAINTENANCE & QA -->
+    <section id="tab-tools" class="tab-panel">
+      <div class="card">
+        <h2>快捷场景方案（保存在本机浏览器）</h2>
+        <p class="hint">一键切换常用配置并立即写入板卡，无需每次手动调整滑块。</p>
+        <div id="profileList"></div>
+        <div class="btn-row" style="margin-top:10px">
+          <input id="inProfileName" type="text" placeholder="输入自定义方案名，如：爬坡测试" style="flex:1;min-width:180px">
+          <button id="btnSaveProfile" class="btn primary">保存当前配置为方案</button>
+        </div>
+      </div>
+
       <div class="card">
         <h2>
           实时协议与事件日志
@@ -878,23 +853,13 @@
       </div>
 
       <div class="card">
-        <h2>快捷场景方案（保存在本机浏览器）</h2>
-        <p class="hint">一键切换常用配置并立即写入板卡，无需每次手动调整滑块。</p>
-        <div id="profileList"></div>
-        <div class="btn-row" style="margin-top:10px">
-          <input id="inProfileName" type="text" placeholder="输入自定义方案名，如：爬坡测试" style="flex:1;min-width:180px">
-          <button id="btnSaveProfile" class="btn primary">保存当前配置为方案</button>
-        </div>
-      </div>
-
-      <div class="card">
         <h2>状态灯、配置备份与设备维护</h2>
         <div class="field">
           <label>板载 LED 亮度（0 = 关闭，C3 非零即开启蓝灯） <b id="lblLed">26</b></label>
           <input id="inLed" type="range" min="0" max="255" step="1" value="26">
         </div>
         <div class="btn-row">
-          <button id="btnSaveNvs" class="btn blue">持久化保存到 NVS</button>
+          <button id="btnSaveNvs" class="btn blue">手动备份到 Flash (NVS)</button>
           <button id="btnExportCfg" class="btn">导出配置 JSON</button>
           <button id="btnImportCfg" class="btn">导入配置 JSON</button>
           <input id="inImportFile" type="file" accept=".json,application/json" style="display:none">
@@ -907,24 +872,37 @@
           <div class="kv"><span>板载 BOOT 键 · 长按 5 秒</span><b>清除 NVS 恢复出厂并重启</b></div>
         </div>
       </div>
-    </section>
 
-    <!-- TAB 6: HARDWARE ACCEPTANCE CHECKLIST -->
-    <section id="tab-qa" class="tab-panel">
-      <div class="card">
-        <h2>
-          实机验收向导与报告生成
-          <div class="btn-row">
-            <span id="qaSummaryBadge" class="badge">0 / 10 已完成</span>
-            <button id="btnQaExportMd" class="btn primary sm">导出验收报告 (MD)</button>
-            <button id="btnQaReset" class="btn sm">清空记录</button>
+      <details id="secQaWizard" class="fold-card">
+        <summary>
+          <span>实机验收向导与报告生成</span>
+          <span id="qaSummaryBadge" class="badge">0 / 10 已完成</span>
+        </summary>
+        <div class="fold-body">
+          <div class="btn-row" style="justify-content:space-between;margin-bottom:10px">
+            <span class="hint" style="margin:0">逐项记录实机测试结果，自动抓拍堆内存、RSSI、丢包与 RTT 快照。</span>
+            <div class="btn-row">
+              <button id="btnQaExportMd" class="btn primary sm">导出验收报告 (MD)</button>
+              <button id="btnQaReset" class="btn sm">清空记录</button>
+            </div>
           </div>
-        </h2>
-        <p class="hint">按顺序逐项点击「通过 / 异常 / 跳过」，系统会自动抓拍点击瞬间的板卡堆内存、RSSI、丢包和 RTT 快照，结束后一键导出 Markdown 验收报告。</p>
-        <div id="qaList"></div>
-      </div>
+          <div id="qaList"></div>
+        </div>
+      </details>
     </section>
   </main>
+
+  <!-- Global sticky bar for unapplied config changes -->
+  <div id="dirtyBar" class="dirty-bar" role="status" aria-live="polite">
+    <div class="dirty-text">
+      <strong>有未应用的设置更改</strong>
+      <span>应用后将同步至 ESP32 并自动保存永久项到 Flash (NVS)</span>
+    </div>
+    <div class="btn-row">
+      <button type="button" id="btnDiscardCfg" class="btn sm">还原</button>
+      <button type="button" id="btnApplyAll" class="btn primary sm">立即应用并保存</button>
+    </div>
+  </div>
 
   <div id="toast" class="toast"></div>
   <script src="./app.js"></script>

@@ -945,14 +945,6 @@ if (typeof document !== 'undefined') {
     if ($('lblSynthHr')) {
       $('lblSynthHr').textContent = simOn ? `${$('inSynthHr').value} bpm` : '关闭';
     }
-    if ($('stHrsCfg')) {
-      const ch2Ep0 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
-      const ch2Ep1 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
-      if (ch2Ep0 && ch2Ep1) $('stHrsCfg').textContent = 'EP0 + EP1 (0x2AD2)';
-      else if (ch2Ep0) $('stHrsCfg').textContent = '仅 EP0 (0x2AD2)';
-      else if (ch2Ep1) $('stHrsCfg').textContent = '仅 EP1 (0x2AD2)';
-      else $('stHrsCfg').textContent = '已关闭';
-    }
   }
 
   function setChip(id, text, cls) {
@@ -1480,45 +1472,10 @@ if (typeof document !== 'undefined') {
     trEl.textContent = trRssi.text;
     trEl.className = trRssi.cls;
 
-    const ep0R = st.ep0Rssi > -120 && st.ep0Rssi <= 0 ? `${st.ep0Rssi}` : '—';
-    const ep1R = st.ep1Rssi > -120 && st.ep1Rssi <= 0 ? `${st.ep1Rssi}` : '—';
-    $('stRssiEps').textContent = `${ep0R} / ${ep1R} dBm`;
-
-    const clients = (st.ep0Conn ? 1 : 0) + (st.ep1Conn ? 1 : 0);
-    const ep0Off = !!(cfg.sysFlags & SYS_FLAG_EP0_DISABLE);
-    const ep1Off = !!(cfg.sysFlags & SYS_FLAG_EP1_DISABLE);
-    const hrsOn = !!(cfg.sysFlags & SYS_FLAG_EXPOSE_HRS);
-    $('stClients').textContent = `${clients} 个骑行 App + 控制台`;
-    $('stEp0').textContent = ep0Off ? '已停用' : (st.ep0Conn ? (st.ep0Sub ? '已订阅数据' : '已连接') : '未连接');
-    $('stEp1').textContent = ep1Off ? '已停用' : (st.ep1Conn ? (st.ep1Sub ? '已订阅数据' : '已连接') : '未连接');
-    if ($('stEp3')) {
-      const ch1On = !!(cfg.hrOutFlags & HR_OUT_BLE_ADV);
-      $('stEp3').textContent = !ch1On ? '已关闭' : (st.ep3Sub ? '推送中' : (st.ep3Conn ? '已连接' : (st.ep3Adv ? '广播中' : '暂停')));
-    }
-    if ($('stHrsCfg')) {
-      const ch2Ep0 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP0);
-      const ch2Ep1 = !!(cfg.hrOutFlags & HR_OUT_FTMS_EP1);
-      if (ch2Ep0 && ch2Ep1) $('stHrsCfg').textContent = 'EP0 + EP1 (0x2AD2)';
-      else if (ch2Ep0) $('stHrsCfg').textContent = '仅 EP0 (0x2AD2)';
-      else if (ch2Ep1) $('stHrsCfg').textContent = '仅 EP1 (0x2AD2)';
-      else $('stHrsCfg').textContent = '已关闭';
-    }
-    if ($('stHrStrap')) {
-      if (cfg.synthHrBpm >= 50) $('stHrStrap').textContent = '已关闭 (模拟中)';
-      else if (!hrsOn) $('stHrStrap').textContent = '未启用';
-      else if (st.hrLive) $('stHrStrap').textContent = `${st.rawHrBpm || '—'} bpm (${st.hrRssi > -120 ? st.hrRssi + 'dBm' : '在线'})`;
-      else if (st.hrJoining) $('stHrStrap').textContent = '连接中...';
-      else $('stHrStrap').textContent = cfg.hrName ? '搜索中' : '未选定';
-    }
     $('stOwner').textContent = OWNER_NAMES[st.ctrlOwner] || '无';
-    $('stGranted').textContent = st.granted ? '是' : '否';
 
     const modeTxt = MODE_NAMES[st.activeMode] || `0x${st.activeMode.toString(16)}`;
     $('stActiveMode').textContent = modeTxt;
-    $('stActiveErg').textContent = st.activeMode === 5 ? `${st.activeErgW} W` : '—';
-    $('stActiveGrade').textContent = st.activeMode === 17 ? `${(st.activeGrade100 / 100).toFixed(2)} %` : '—';
-    $('stActiveRes').textContent = st.activeMode === 4 ? `${(st.activeResLevel / 10).toFixed(1)}` : '—';
-    $('stRange').textContent = st.trainerHi ? `${st.trainerLo} ~ ${st.trainerHi} W` : '—';
 
     $('manLiveW').textContent = `${st.rawWatts} W`;
     $('manLiveCad').textContent = `${(st.rawRpm2 / 2).toFixed(1)} rpm`;
@@ -1526,12 +1483,6 @@ if (typeof document !== 'undefined') {
     $('manLiveTarget').textContent = st.activeMode === 5 ? `${st.activeErgW} W`
       : (st.activeMode === 17 ? `${(st.activeGrade100 / 100).toFixed(2)} %`
         : (st.activeMode === 4 ? `Lv ${(st.activeResLevel / 10).toFixed(1)}` : '—'));
-
-    const caps = [];
-    if (st.capErg) caps.push('ERG');
-    if (st.capSim) caps.push('SIM');
-    if (st.capRes) caps.push('RES');
-    $('stCaps').textContent = caps.length ? caps.join(' / ') : '未就绪';
 
     $('stUptime').textContent = `${CHIP_NAMES[st.chip] || 'ESP32'} v3.${st.fwMinor} · ${formatUptime(st.uptimeS)}`;
     $('stReset').textContent = RESET_REASONS[st.resetReason] || `Code ${st.resetReason}`;
@@ -1641,7 +1592,23 @@ if (typeof document !== 'undefined') {
 
     $('cardSynth').style.opacity = cfg.simMode === 2 ? '1' : '0.78';
     $('cardScale').style.opacity = cfg.simMode === 1 ? '1' : '0.78';
+    if ($('simDebugBadge')) {
+      $('simDebugBadge').textContent = cfg.simMode === 2 ? '纯模拟发射' : (cfg.simMode === 1 ? '真实缩放' : '真实直通');
+      $('simDebugBadge').className = 'badge' + (cfg.simMode === 0 ? '' : ' warn');
+    }
+    if ($('secSimDebug') && cfg.simMode !== 0) $('secSimDebug').open = true;
+    setDirty(false);
     updateBanner();
+  }
+
+  let cfgDirty = false;
+  function setDirty(flag) {
+    cfgDirty = !!flag;
+    if ($('dirtyBar')) $('dirtyBar').classList.toggle('show', cfgDirty);
+    if (document.body && document.body.classList) document.body.classList.toggle('has-dirty', cfgDirty);
+  }
+  function markCfgDirty() {
+    setDirty(true);
   }
 
   function readUIToConfig() {
@@ -1716,6 +1683,7 @@ if (typeof document !== 'undefined') {
     readUIToConfig();
     if (demoMode) {
       demoState.webManual = (cfg.ctrlMode === 2);
+      setDirty(false);
       appendLog(`CFG demo applied mode=${cfg.ctrlMode} sim=${cfg.simMode}`);
       if (!silent) toast('演示模式配置已应用');
       updateBanner();
@@ -2276,15 +2244,20 @@ if (typeof document !== 'undefined') {
   }
 
   // ---------- Event Wiring ----------
+  function switchTab(tabName) {
+    const target = $('tab-' + tabName);
+    if (!target) return;
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tabName));
+    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+    target.classList.add('active');
+    if (tabName === 'live') drawChart();
+  }
   document.querySelectorAll('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
-      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
-      tab.classList.add('active');
-      $('tab-' + tab.dataset.tab).classList.add('active');
-      if (tab.dataset.tab === 'live') drawChart();
-    });
+    tab.addEventListener('click', () => switchTab(tab.dataset.tab));
   });
+  if ($('btnGotoStatus')) $('btnGotoStatus').addEventListener('click', () => switchTab('status'));
+  if ($('btnStatusGotoRouting')) $('btnStatusGotoRouting').addEventListener('click', () => switchTab('routing'));
+  if ($('btnStatusReconnectTrainer')) $('btnStatusReconnectTrainer').addEventListener('click', () => sendCmd([0x05], '已触发上游真机重连'));
 
   window.addEventListener('resize', drawChart);
 
@@ -2373,6 +2346,7 @@ if (typeof document !== 'undefined') {
     btn.addEventListener('click', () => {
       cfg.ctrlMode = Number(btn.dataset.val);
       syncChoices('ctrlModeChoices', cfg.ctrlMode);
+      markCfgDirty();
       updateBanner();
     });
   });
@@ -2383,18 +2357,24 @@ if (typeof document !== 'undefined') {
       syncChoices('simModeChoices', cfg.simMode);
       $('cardSynth').style.opacity = cfg.simMode === 2 ? '1' : '0.78';
       $('cardScale').style.opacity = cfg.simMode === 1 ? '1' : '0.78';
+      if ($('simDebugBadge')) {
+        $('simDebugBadge').textContent = cfg.simMode === 2 ? '纯模拟发射' : (cfg.simMode === 1 ? '真实缩放' : '真实直通');
+        $('simDebugBadge').className = 'badge' + (cfg.simMode === 0 ? '' : ' warn');
+      }
+      markCfgDirty();
       updateBanner();
     });
   });
 
-  $('inPowerMax').addEventListener('input', (e) => $('lblPowerMax').textContent = `${e.target.value} W`);
-  $('inGradeLim').addEventListener('input', (e) => $('lblGradeLim').textContent = `±${(e.target.value / 100).toFixed(2)}%`);
-  $('inSynthW').addEventListener('input', (e) => $('lblSynthW').textContent = `${e.target.value} W`);
-  $('inSynthCad').addEventListener('input', (e) => $('lblSynthCad').textContent = `${e.target.value} rpm`);
-  $('inSynthSpd').addEventListener('input', (e) => $('lblSynthSpd').textContent = `${(e.target.value / 100).toFixed(1)} km/h`);
+  $('inPowerMax').addEventListener('input', (e) => { $('lblPowerMax').textContent = `${e.target.value} W`; markCfgDirty(); });
+  $('inGradeLim').addEventListener('input', (e) => { $('lblGradeLim').textContent = `±${(e.target.value / 100).toFixed(2)}%`; markCfgDirty(); });
+  $('inSynthW').addEventListener('input', (e) => { $('lblSynthW').textContent = `${e.target.value} W`; markCfgDirty(); });
+  $('inSynthCad').addEventListener('input', (e) => { $('lblSynthCad').textContent = `${e.target.value} rpm`; markCfgDirty(); });
+  $('inSynthSpd').addEventListener('input', (e) => { $('lblSynthSpd').textContent = `${(e.target.value / 100).toFixed(1)} km/h`; markCfgDirty(); });
   $('inSynthHr').addEventListener('input', () => {
     saveUiPrefs({ simHrVal: clampSimHr($('inSynthHr').value) });
     updateHrUiState();
+    if ($('chkSimHrEnable').checked) markCfgDirty();
   });
   $('chkExposeHrs').addEventListener('change', () => {
     const turningOn = $('chkExposeHrs').checked;
@@ -2404,8 +2384,9 @@ if (typeof document !== 'undefined') {
     if (chars.cfg || demoMode) {
       writeConfig(true);
       if (closedSim) toast('已开启上行心率连接，自动关闭下行心率模拟');
-    } else if (closedSim) {
-      toast('已自动关闭下行心率模拟');
+    } else {
+      markCfgDirty();
+      if (closedSim) toast('已自动关闭下行心率模拟');
     }
   });
   $('chkSimHrEnable').addEventListener('change', () => {
@@ -2416,8 +2397,9 @@ if (typeof document !== 'undefined') {
     if (chars.cfg || demoMode) {
       writeConfig(true);
       if (closedUp) toast('已开启心率模拟，自动关闭上行心率连接');
-    } else if (closedUp) {
-      toast('已自动关闭上行心率连接');
+    } else {
+      markCfgDirty();
+      if (closedUp) toast('已自动关闭上行心率连接');
     }
   });
   $('inHrScanFilter').addEventListener('input', renderHrScanList);
@@ -2430,13 +2412,12 @@ if (typeof document !== 'undefined') {
     renderScanList();
     sendCmd([0x07], '正在扫描附近心率广播 (5秒)...');
   });
-  $('btnApplyHr').addEventListener('click', () => writeConfig());
-  $('btnApplySimHr').addEventListener('click', () => writeConfig());
   const onCh2Toggle = (el) => {
     if (el && el.checked && $('chkHrAdvEnable') && !$('chkHrAdvEnable').checked) {
       $('chkHrAdvEnable').checked = true;
       toast('已自动勾选通道 ① (EP3 独立心率广播)');
     }
+    markCfgDirty();
   };
   if ($('chkHrFtmsEp0')) $('chkHrFtmsEp0').addEventListener('change', (e) => onCh2Toggle(e.target));
   if ($('chkHrFtmsEp1')) $('chkHrFtmsEp1').addEventListener('change', (e) => onCh2Toggle(e.target));
@@ -2447,19 +2428,24 @@ if (typeof document !== 'undefined') {
         syncChoices('simModeChoices', 2);
         $('cardSynth').style.opacity = '1';
         $('cardScale').style.opacity = '0.78';
+        if ($('simDebugBadge')) {
+          $('simDebugBadge').textContent = '纯模拟发射';
+          $('simDebugBadge').className = 'badge warn';
+        }
         updateBanner();
         toast('已自动切换为「纯模拟发射」模式');
       }
+      markCfgDirty();
     });
   }
   if ($('btnReconnectHr')) $('btnReconnectHr').addEventListener('click', () => sendCmd([0x09], '已触发心率源重连'));
   if ($('btnStatusReconnectHr')) $('btnStatusReconnectHr').addEventListener('click', () => sendCmd([0x09], '已触发心率源重连'));
-  $('inSmoothS').addEventListener('input', (e) => $('lblSmoothS').textContent = Number(e.target.value) > 0 ? `${e.target.value} 秒平滑` : '0 秒 (关闭)');
-  $('inScaleW').addEventListener('input', (e) => $('lblScaleW').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
-  $('inOffW').addEventListener('input', (e) => $('lblOffW').textContent = `${Number(e.target.value) >= 0 ? '+' : ''}${e.target.value} W`);
-  $('inScaleCad').addEventListener('input', (e) => $('lblScaleCad').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
-  $('inScaleSpd').addEventListener('input', (e) => $('lblScaleSpd').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`);
-  $('inLed').addEventListener('input', (e) => $('lblLed').textContent = Number(e.target.value) === 0 ? '0 (关闭)' : e.target.value);
+  $('inSmoothS').addEventListener('input', (e) => { $('lblSmoothS').textContent = Number(e.target.value) > 0 ? `${e.target.value} 秒平滑` : '0 秒 (关闭)'; markCfgDirty(); });
+  $('inScaleW').addEventListener('input', (e) => { $('lblScaleW').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`; markCfgDirty(); });
+  $('inOffW').addEventListener('input', (e) => { $('lblOffW').textContent = `${Number(e.target.value) >= 0 ? '+' : ''}${e.target.value} W`; markCfgDirty(); });
+  $('inScaleCad').addEventListener('input', (e) => { $('lblScaleCad').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`; markCfgDirty(); });
+  $('inScaleSpd').addEventListener('input', (e) => { $('lblScaleSpd').textContent = `${(e.target.value / 100).toFixed(2)}x (${e.target.value}%)`; markCfgDirty(); });
+  $('inLed').addEventListener('input', (e) => { $('lblLed').textContent = Number(e.target.value) === 0 ? '0 (关闭)' : e.target.value; markCfgDirty(); });
 
   $('inManErg').addEventListener('input', (e) => $('lblManErg').textContent = `${e.target.value} W`);
   $('inManErg').addEventListener('change', () => { if ($('chkInstantManual').checked) sendErgCurrent(); });
@@ -2467,34 +2453,44 @@ if (typeof document !== 'undefined') {
   $('inManGrade').addEventListener('change', () => { if ($('chkInstantManual').checked) sendSimCurrent(); });
   $('inManRes').addEventListener('input', (e) => $('lblManRes').textContent = `${e.target.value} (${(e.target.value / 10).toFixed(1)})`);
 
-  $('btnApplyPolicy').addEventListener('click', () => writeConfig());
-  $('btnApplyPolicy2').addEventListener('click', () => writeConfig());
-  $('btnApplySim').addEventListener('click', () => {
-    cfg.simMode = 2;
-    syncChoices('simModeChoices', 2);
-    $('cardSynth').style.opacity = '1';
-    $('cardScale').style.opacity = '0.78';
-    writeConfig();
+  // Dirty-state bindings for all remaining config inputs
+  [
+    'inStaleMs', 'chkAutoReconn', 'chkEp0Enable', 'chkEp1Enable', 'inCtrlName',
+    'inHrName', 'chkHrAdvEnable', 'inHrAdvName', 'chkHrPauseZero',
+    'inLimitAction', 'chkMergeDups', 'chkErgRev', 'chkPersistSim',
+    'chkScope0', 'chkScope1', 'chkJitter', 'chkAutoSpeed'
+  ].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    const ev = (el.type === 'text' || el.type === 'number') ? 'input' : 'change';
+    el.addEventListener(ev, markCfgDirty);
   });
-  $('btnApplyUp').addEventListener('click', () => writeConfig());
-  $('btnApplyDown').addEventListener('click', () => {
-    if ($('chkOfflineAllow') && $('chkOfflineAllow').checked && cfg.simMode !== 2) {
-      cfg.simMode = 2;
-      syncChoices('simModeChoices', 2);
-      $('cardSynth').style.opacity = '1';
-      $('cardScale').style.opacity = '0.78';
-    }
-    writeConfig();
-  });
-  $('btnApplyDev').addEventListener('click', () => writeConfig());
+
+  if ($('btnApplyAll')) {
+    $('btnApplyAll').addEventListener('click', () => {
+      if ($('chkOfflineAllow') && $('chkOfflineAllow').checked && cfg.simMode !== 2) {
+        cfg.simMode = 2;
+        syncChoices('simModeChoices', 2);
+        $('cardSynth').style.opacity = '1';
+        $('cardScale').style.opacity = '0.78';
+      }
+      writeConfig();
+    });
+  }
+  if ($('btnDiscardCfg')) {
+    $('btnDiscardCfg').addEventListener('click', () => {
+      renderConfigToUI();
+      toast('已还原未应用的更改');
+    });
+  }
+
   $('inScanFilter').addEventListener('input', renderScanList);
   $('chkScanFtmsOnly').addEventListener('change', () => {
     saveUiPrefs({ scanFtmsOnly: $('chkScanFtmsOnly').checked });
     renderScanList();
   });
-  $('inTrainerName').addEventListener('input', updateEp0EffName);
-  $('inEp0Name').addEventListener('input', updateEp0EffName);
-  $('btnSaveNvsPolicy').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
+  $('inTrainerName').addEventListener('input', () => { updateEp0EffName(); markCfgDirty(); });
+  $('inEp0Name').addEventListener('input', () => { updateEp0EffName(); markCfgDirty(); });
   $('btnSaveNvs').addEventListener('click', async () => { await writeConfig(true); await sendCmd([0x01], '已保存到 Flash (NVS)'); });
   $('btnResetEps').addEventListener('click', () => sendCmd([0x04], '已断开下游 App 以刷新权限'));
   $('btnReconnectTrainer').addEventListener('click', () => sendCmd([0x05], '已触发上游真机重连'));

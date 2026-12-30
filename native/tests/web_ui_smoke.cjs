@@ -28,6 +28,7 @@ class MockEl {
     this.value = '';
     this.checked = false;
     this.disabled = false;
+    this.open = false;
     this.textContent = '';
     this._innerHTML = '';
     this.className = '';
@@ -303,20 +304,30 @@ vm.runInNewContext(jsSrc, sandbox);
   assert.strictEqual((decodedCfg.sysFlags & 0x08) !== 0, true);
   assert.strictEqual(decodedCfg.synthHrBpm, 0);
 
-  // 8. EP0 custom broadcast name (default empty = follow upstream)
+  // 8. EP0 custom broadcast name + sticky dirty bar (edit -> dirty -> discard -> edit -> apply)
   assert.strictEqual(byId.get('inEp0Name').value, '');
   assert(byId.get('ep0EffName').textContent.includes('Think XX01-1004014'));
+  assert.strictEqual(byId.get('dirtyBar').classList.contains('show'), false);
+  byId.get('inEp0Name').value = 'TEMP-UNSAVED';
+  byId.get('inEp0Name').dispatch('input');
+  assert.strictEqual(byId.get('dirtyBar').classList.contains('show'), true);
+  byId.get('btnDiscardCfg').click();
+  assert.strictEqual(byId.get('inEp0Name').value, '');
+  assert.strictEqual(byId.get('dirtyBar').classList.contains('show'), false);
+
   byId.get('inEp0Name').value = 'XXPRO-GARMIN';
   byId.get('inEp0Name').dispatch('input');
   assert.strictEqual(byId.get('ep0EffName').textContent, 'XXPRO-GARMIN');
-  byId.get('btnApplyDown').click();
+  assert.strictEqual(byId.get('dirtyBar').classList.contains('show'), true);
+  byId.get('btnApplyAll').click();
   await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(byId.get('dirtyBar').classList.contains('show'), false);
   decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
   assert.strictEqual(decodedCfg.ep0Name, 'XXPRO-GARMIN');
   byId.get('inEp0Name').value = '';
   byId.get('inEp0Name').dispatch('input');
   assert(byId.get('ep0EffName').textContent.includes('Think XX01-1004014'));
-  byId.get('btnApplyDown').click();
+  byId.get('btnApplyAll').click();
   await new Promise((r) => setTimeout(r, 30));
   decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
   assert.strictEqual(decodedCfg.ep0Name, '');
@@ -327,7 +338,7 @@ vm.runInNewContext(jsSrc, sandbox);
   byId.get('chkHrFtmsEp1').checked = false;
   byId.get('chkHrPauseZero').checked = true;
   byId.get('inHrAdvName').value = 'XXPRO-HR-1';
-  byId.get('btnApplySimHr').click();
+  byId.get('btnApplyAll').click();
   await new Promise((r) => setTimeout(r, 30));
   decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
   assert.strictEqual(decodedCfg.hrOutFlags, 0x0b); // BLE_ADV | FTMS_EP0 | PAUSE_WHEN_ZERO
@@ -365,7 +376,7 @@ vm.runInNewContext(jsSrc, sandbox);
 
   byId.get('chkOfflineAllow').checked = true;
   byId.get('chkOfflineAllow').dispatch('change');
-  byId.get('btnApplyDown').click();
+  byId.get('btnApplyAll').click();
   await new Promise((r) => setTimeout(r, 30));
   decodedCfg = proto.decodeConfig(new DataView(serverCfg.buffer.slice(0)));
   assert.strictEqual(decodedCfg.simMode, 2);
