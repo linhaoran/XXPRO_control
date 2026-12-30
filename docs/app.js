@@ -2357,7 +2357,13 @@ if (typeof document !== 'undefined') {
 
   $('btnApplyPolicy').addEventListener('click', () => writeConfig());
   $('btnApplyPolicy2').addEventListener('click', () => writeConfig());
-  $('btnApplySim').addEventListener('click', () => writeConfig());
+  $('btnApplySim').addEventListener('click', () => {
+    cfg.simMode = 2;
+    syncChoices('simModeChoices', 2);
+    $('cardSynth').style.opacity = '1';
+    $('cardScale').style.opacity = '0.78';
+    writeConfig();
+  });
   $('btnApplyUp').addEventListener('click', () => writeConfig());
   $('btnApplyDown').addEventListener('click', () => writeConfig());
   $('btnApplyDev').addEventListener('click', () => writeConfig());
