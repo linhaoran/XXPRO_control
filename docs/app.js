@@ -1,4 +1,4 @@
-/* XX PRO Web Bluetooth PWA Console (v3.9.0)
+/* XX PRO Web Bluetooth PWA Console (v3.9.1)
  * Protocol matches native/main/control.h & native/main/main.c
  */
 'use strict';
@@ -1640,7 +1640,21 @@ if (typeof document !== 'undefined') {
       await enqueueGatt(async () => {
         if (!chars.cfg) return;
         const payload = encodeConfig(cfg);
-        await chars.cfg.writeValueWithResponse(payload);
+        try {
+          await chars.cfg.writeValueWithResponse(payload);
+        } catch (firstErr) {
+          if (bleDev && bleDev.gatt && bleDev.gatt.connected) {
+            appendLog(`WARN writeConfig retry after re-acquiring GATT handles: ${firstErr.message}`);
+            const svc = await bleDev.gatt.getPrimaryService(ADMIN_SVC_UUID);
+            chars.state = await svc.getCharacteristic(ADMIN_STATE_UUID);
+            chars.cfg = await svc.getCharacteristic(ADMIN_CFG_UUID);
+            chars.cmd = await svc.getCharacteristic(ADMIN_CMD_UUID);
+            chars.log = await svc.getCharacteristic(ADMIN_LOG_UUID);
+            await chars.cfg.writeValueWithResponse(payload);
+          } else {
+            throw firstErr;
+          }
+        }
         const rb = await chars.cfg.readValue();
         const dec = decodeConfig(rb);
         if (dec) cfg = dec;

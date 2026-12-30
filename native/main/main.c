@@ -374,7 +374,6 @@ static void sync_hrs_state(void) {
     bool en = (cfg.hr_out_flags & HR_OUT_BLE_ADV) != 0;
     if (hrs_svc_h) {
         ble_gatts_svc_set_visibility(hrs_svc_h, en ? 1 : 0);
-        ble_svc_gatt_changed(0x0001, 0xFFFF);
     }
     if (!en) {
         if (ep[HR_EP].configured && ble_gap_ext_adv_active(HR_EP)) ble_gap_ext_adv_stop(HR_EP);
@@ -625,7 +624,7 @@ static int dis_access_cb(uint16_t c, uint16_t handle, struct ble_gatt_access_ctx
 #else
     else if (uuid == 0x2a24) s = "XXPRO";
 #endif
-    else if (uuid == 0x2a26) s = "3.9.0";
+    else if (uuid == 0x2a26) s = "3.9.1";
     if (!s) return BLE_ATT_ERR_READ_NOT_PERMITTED;
     return os_mbuf_append(ctx->om, s, (uint16_t)strlen(s)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
@@ -1686,7 +1685,7 @@ void app_main(void) {
     esp_log_level_set("NimBLE", ESP_LOG_WARN);
     ESP_ERROR_CHECK(nimble_port_init());
     ble_att_set_preferred_mtu(256);
-    bridge_log("BOOT v3.9.0 rst=%u", boot_reset_reason);
+    bridge_log("BOOT v3.9.1 rst=%u", boot_reset_reason);
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_svc_gap_init();
